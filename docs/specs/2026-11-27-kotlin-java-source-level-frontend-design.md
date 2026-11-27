@@ -34,12 +34,13 @@ The yardstick's numbers are written down in this repository; its code and its pa
 
 ### What stays
 
-The lints (`src/lint`), the graph (`src/graph`) and the report (`src/format`) are used as they are. The model builder for indexed languages (`src/model/from_scip`) is kept and changes in four places:
+The lints (`src/lint`), the graph (`src/graph`) and the report (`src/format`) are used as they are. The model builder for indexed languages (`src/model/from_scip`) is kept and changes in these places:
 
 - It gains a `Syntax::Kotlin` and a `Syntax::Java`, which tell it how the two languages write what it reads from a file's text: comments, strings, imports, assignment, declared types.
 - The syntax is chosen per document, from the language name the index gives the document. The decoder reads that name, which it skips now.
 - A field counts as a scalar also when its written type is a value type of the project, as described under "What the lints read".
 - `mark_methods` decides for the two languages from a symbol's kind: a constructor or a static method takes no instance, and any other method of a class takes one.
+- Two of its rules are stated for the two languages. A package loses a first part equal to the module's name, as Python's does. A package is never test code by its name; test code is what the test source sets hold.
 
 ### What is new
 
@@ -178,6 +179,7 @@ Scalars are primitives, boxed types, `String` and value types. `q.items` reads t
 
 - Unit tests for the symbol table, the resolver and the SCIP writer, next to the code and named as the port names them.
 - Fixtures under `tests/fixtures/` for the six families, in Kotlin first and then in Java: `kt_module_cycle`, `kt_tangle`, `kt_field_leak`, `kt_shallow`, `kt_small_types`, `kt_clean`, and the six `java_` ones. As in the port, a family's base is the project with the problem, its variants under `tests/variants/` are the restructurings that remove or hide it, and the `clean` project reports nothing. `tests/languages.rs` gains, for each, the case that checks it reports the same keys as the Rust fixture.
+- Each fixture is a Gradle module in a subdirectory named after the Rust crate, `runqueue/` with its `build.gradle.kts`, and its packages start with the crate's name, `runqueue.queue.ring`, so that its keys are the Rust fixture's.
 - Kotlin's `getters` and `let_getters` variants use functions, `fun items() = _items`, because a property with a custom accessor is not resolved from outside its class.
 - The layout test of `wide-directory` and `long-file` runs on `kt_clean` and `java_clean`, as it does on the other clean fixtures.
 - These cases do not sit behind `indexers()`. Nothing outside the binary is needed to run them, so they run in every `cargo test`.
@@ -190,7 +192,7 @@ Scalars are primitives, boxed types, `String` and value types. `q.items` reads t
 | Stage | Work | Done when |
 | --- | --- | --- |
 | 0 | A spike outside the fork: parse the yardstick's `main` files, count the error nodes, build the package graph, list the cycles, time it. The spike counts a package as used when a file imports a name from it and writes that name outside its imports. With no types resolved, that is an upper bound of what the lint will count. | Criteria 1 to 3 have numbers. Go on, or stop and report. |
-| 1 | `module-cycle` end to end in the fork for both languages: detection, source sets, the SCIP writer, `Syntax::Kotlin`, `Syntax::Java`, fixtures. | The yardstick's cycles are reported and the fixtures pass. |
+| 1 | `module-cycle` end to end in the fork for both languages: detection, source sets, the SCIP writer, `Syntax::Kotlin`, `Syntax::Java`, fixtures. | The yardstick's cycles are reported, and the `kt_module_cycle`, `java_module_cycle`, `kt_clean` and `java_clean` fixtures pass. |
 | 2 | Declarations, written types (parameters among them, used as receivers), and locals initialized by a constructor call, giving `shallow-module` and `tangle`. | Their fixtures pass. |
 | 3 | Receivers whose type comes from a property, a field, a call's return type or a scope function's lambda, and the access rules, giving `field-leak`; the precision measurement. | Criterion 4. |
 | 4 | Resolution in Java up to where Kotlin is, the Java fixtures; docs; CI; a pull request to the port if wanted. | Criteria 5 and 6. |
