@@ -39,7 +39,7 @@ The lints (`src/lint`), the graph (`src/graph`) and the report (`src/format`) ar
 - It gains a `Syntax::Kotlin` and a `Syntax::Java`, which tell it how the two languages write what it reads from a file's text: comments, strings, imports, assignment, declared types.
 - The syntax is chosen per document, from the language name the index gives the document. The decoder reads that name, which it skips now.
 - A field counts as a scalar also when its written type is a value type of the project, as described under "What the lints read".
-- It reads the symbol kinds in SCIP's own numbering, which the front end writes, in addition to scip-typescript's.
+- `mark_methods` decides for the two languages from a symbol's kind: a constructor or a static method takes no instance, and any other method of a class takes one.
 
 ### What is new
 
@@ -91,26 +91,28 @@ deslop-jvm kotlin hal/api `com.example.runqueue.queue`/`push`().
 - Positions count columns in UTF-16 code units, as the language servers behind the other indexers do, and not in bytes as tree-sitter does.
 - Every definition of a type or a function carries an enclosing range, the whole item with its body. `from_scip` finds what a function's body holds through it.
 
-Every symbol is written once with one of SCIP's symbol kinds:
+Every symbol is written once with one of `scip.proto`'s symbol kinds. There is one numbering, the one `from_scip` reads already:
 
-| Kind | For |
-| --- | --- |
-| `Class` | A class, interface, `object` or annotation class. |
-| `Enum` | An `enum class`, and a Java `enum`. |
-| `Struct` | A record, and a data class that is a value type. |
-| `Method` | A method. |
-| `Constructor` | A constructor. |
-| `Function` | A top-level function, and a property that holds a function. |
-| `Field` | A field, and a property. |
-| `Constant` | A top-level constant. |
+| Kind | Number | For |
+| --- | --- | --- |
+| `Class` | 7 | A class, interface, `object` or annotation class. |
+| `Enum` | 11 | An `enum class`, and a Java `enum`. |
+| `EnumMember` | 12 | An entry of an enum. |
+| `Struct` | 49 | A record, and a data class that is a value type. |
+| `Method` | 26 | A method. |
+| `Constructor` | 9 | A constructor. |
+| `Function` | 17 | A top-level function, and a property that holds a function. |
+| `Field` | 15 | A field, and a property, also a property of an `object`. |
+| `Constant` | 8 | A top-level constant. |
+| `StaticMethod` | 80 | A static method, and a method of an `object` or of a `companion object`. |
 
-A static method, and a member of an `object` or of a `companion object`, gets scip-typescript's static-method kind, which `from_scip` already reads. SCIP's numbers for `Function` and `Method` differ from scip-typescript's, so `refine_kinds` and `mark_methods` learn them.
+`StaticMethod` goes to methods only. Given to a property, it would turn the property into a function in `from_scip`, and a reach into it would never be reported. An enum entry is an `EnumMember` and never a `Field`: as a field, a read such as `order.state == State.IDLE` would be reported as a leak of `State::IDLE`.
 
 ### Resolution
 
 A reference is written only when one symbol of the build fits the name. Otherwise nothing is written for it. Reporting less is accepted; a wrong reference is a defect.
 
-Candidates are taken in scope order: the class's own members, the explicit imports, the names of the same package, the star imports, and then Kotlin's default imports. A name resolves when one candidate remains after these rules. Two, for example a star import and a same-package name, leave it unresolved. Overloads share one symbol: `push().` stands for every `push` of the class.
+Candidates are gathered from every scope that can hold the name: the class's own members, the explicit imports, the names of the same package, the star imports, and Kotlin's default imports. It is not shadowing: an explicit import does not silence a same-package name. A name resolves when exactly one symbol is among the candidates. Two, for example a star import and a same-package name, leave it unresolved. Overloads share one symbol: `push().` stands for every `push` of the class.
 
 Resolved in this version:
 
@@ -133,11 +135,11 @@ Not resolved, and reported as such:
 ### Projects and source sets
 
 - A **project** is a Gradle module: a directory with `build.gradle` or `build.gradle.kts`. Each is checked on its own, as each Python or TypeScript package of a monorepo is. A field leaked from one module into another is not seen in this version.
-- A module's **name** is the path of its directory from the run's start directory, so two modules both called `ui` stay apart. It is the project's name in the report and the package field of its symbols.
-- **Kotlin and Java files of one module are one project and one model.** Kotlin code resolves a Java class of the same module, and the reverse, and `wide-directory` counts the module's files together.
+- A module's **name** is the path of its directory from the run's start directory, so two modules both called `ui` stay apart. When the module is the start directory itself, its name is the directory's own name, as `Project::name()` falls back to it. Whitespace becomes `-`, because a SCIP symbol ends a field at a space. The name is the project's name in the report and the package field of its symbols, and it is never empty: an empty field parses as no symbol, and the run would report nothing without an error.
+- **Kotlin and Java files of one module are one project and one model.** Kotlin code resolves a Java class of the same module, and the reverse, and `wide-directory` counts the module's files together. In the run's `checking` line the module is named `kotlin`, `java`, or both: `checking app (kotlin, java)`.
 - **Sources** are `src/main/java` and `src/main/kotlin`. `--source-set <name>`, which can be given more than once, adds `src/<name>`, so a product flavor is checked together with `main` and never with another flavor.
 - **Test code** is what the `test`, `androidTest` and `test*` source sets hold.
-- **Without a manifest**, the current directory is the project, with its `.kt` and `.java` files, as the port takes a folder of Python scripts. This is how a `ya.make` tree is checked.
+- **Without a manifest**, when `--language kotlin` or `--language java` is given and no Gradle module is found, the current directory is the project, with its `.kt` and `.java` files, as the port takes a folder of Python scripts asked for by name. This is how a `ya.make` tree is checked. `auto` does not do this: it finds Gradle modules only.
 - **Modules** are the Gradle module, then the package, then its sub-packages, named by `package` declarations and not by directories. A file with no `package` line belongs to the module's root.
 - The port's list of directories that hold no sources applies, `build` among them.
 
@@ -153,7 +155,7 @@ Not resolved, and reported as such:
 
 The lints read none of Kotlin's and Java's visibility modifiers. What the modifiers change is what the front end resolves: a `private` member is resolved only inside its own class, so code outside never shows it or leaks it.
 
-Items: classes, interfaces, objects, enums and annotation classes are types; properties and fields are fields; methods and constructors are functions; top-level functions and constants belong to the package. Constructors, static methods and members of an `object` or `companion object` take no instance; the other methods of a class take one, as Rust's `new` takes none and its other methods take `self`.
+Items: classes, interfaces, objects, enums and annotation classes are types; properties and fields are fields; methods and constructors are functions; top-level functions and constants belong to the package. Constructors, static methods and the methods of an `object` or `companion object` take no instance; the other methods of a class take one, as Rust's `new` takes none and its other methods take `self`.
 
 A **value type** is an enum, a record, or a data class every property of which is a `val` of a scalar or of a value type. The front end finds them when it builds the symbol table and writes the `Enum` or `Struct` kind for them. `Text::declared` then returns where a field's written type stands, and `scalar_fields` reads the symbol at that position: a field whose type is a value type is a scalar. Without this rule, reading an enum-typed field such as `order.state` would be reported as reaching into it.
 
@@ -161,7 +163,7 @@ Scalars are primitives, boxed types, `String` and value types. `q.items` reads t
 
 ### Command line
 
-`--language kotlin` and `--language java` both keep the Gradle modules, and `auto` finds them below the start directory as it finds the other families. A module is one project with its Kotlin and Java files together, whichever name was given. `--source-set <name>` is new. It is an error when no Gradle module of the run has a `src/<name>` directory, and it does not apply to the other families.
+`--language kotlin` and `--language java` both keep the Gradle modules, and `auto` finds them below the start directory as it finds the other families. A module is one project with its Kotlin and Java files together, whichever name was given. When either name finds no Gradle module, the current directory is the project. `--source-set <name>` is new. It is an error when no Gradle module of the run has a `src/<name>` directory, and it does not apply to the other families.
 
 ## Error handling
 
@@ -189,7 +191,7 @@ Scalars are primitives, boxed types, `String` and value types. `q.items` reads t
 | --- | --- | --- |
 | 0 | A spike outside the fork: parse the yardstick's `main` files, count the error nodes, build the package graph, list the cycles, time it. The spike counts a package as used when a file imports a name from it and writes that name outside its imports. With no types resolved, that is an upper bound of what the lint will count. | Criteria 1 to 3 have numbers. Go on, or stop and report. |
 | 1 | `module-cycle` end to end in the fork for both languages: detection, source sets, the SCIP writer, `Syntax::Kotlin`, `Syntax::Java`, fixtures. | The yardstick's cycles are reported and the fixtures pass. |
-| 2 | Declarations, written types, and locals initialized by a constructor call, giving `shallow-module` and `tangle`. | Their fixtures pass. |
+| 2 | Declarations, written types (parameters among them, used as receivers), and locals initialized by a constructor call, giving `shallow-module` and `tangle`. | Their fixtures pass. |
 | 3 | Receivers whose type comes from a property, a field, a call's return type or a scope function's lambda, and the access rules, giving `field-leak`; the precision measurement. | Criterion 4. |
 | 4 | Resolution in Java up to where Kotlin is, the Java fixtures; docs; CI; a pull request to the port if wanted. | Criteria 5 and 6. |
 
@@ -220,3 +222,4 @@ References across modules in one model, Kotlin scripts (`.kts`), extension funct
 - 2026-11-27: `module-cycle`, `shallow-module` and `field-leak` are all in scope, in the stage order above.
 - 2026-11-27: the design is approved as presented.
 - 2026-11-28, after the spec review: a Gradle module's Kotlin and Java files are one project; fields of value types are scalars, told through the index's symbol kinds; the fixtures follow the port's six families, each with the problem as its base.
+- 2026-11-28, after the second review pass: the symbol kinds are listed in `scip.proto`'s one numbering, `StaticMethod` goes to methods only, enum entries are `EnumMember`, and a module's name falls back to its directory's name so it is never empty.
