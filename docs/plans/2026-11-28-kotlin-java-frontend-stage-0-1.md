@@ -6437,7 +6437,7 @@ Commit only if something changed. In the execution clippy had nothing to say of 
 **Files:**
 - Create: `docs/measurements/2026-11-28-stage-1.md`
 
-- [ ] **Step 1: Run the tool on the yardstick, cold**
+- [x] **Step 1: Run the tool on the yardstick, cold**
 
 The path names HAL, so `hal-guard` stops the call until it has printed its seven chunks. Repeat the identical command.
 
@@ -6452,13 +6452,13 @@ echo "exit $? in $(python3 -c "import time; print(round(time.time() - $START, 2)
 
 Expected: the first line of `stage-1.txt` says `indexing N Kotlin and Java files of M Gradle modules`, with N near 392 and M near 5. The run reads `main` and the test source sets both, the tests as test code, and leaves out the modules that have no Kotlin or Java file in them. Exit 1.
 
-- [ ] **Step 2: Read the numbers against criteria 1 to 3**
+- [x] **Step 2: Read the numbers against criteria 1 to 3**
 
 - **Criterion 1**, a cold run under 5 seconds: the `in .. s` the command prints.
 - **Criterion 2**, the share of files with error nodes: the lines `warn()` prints at the end of `stage-1.txt`, which name each file. To name the syntax that did not parse, add `eprintln!("{}", tree.root_node().to_sexp())` to `read` in `src/languages/tree/mod.rs`, delete the cache directory as Step 1 does (the probe runs only when the index is rebuilt), run once, find the `ERROR` node and its parent's kind, and remove the line again. Criterion 2 counts Kotlin files, as the spec words it; write both numbers, Kotlin alone and Kotlin and Java together.
 - **Criterion 3**, every `module-cycle` finding true: for each one, read its `= note:` lines, open the files, and check that each use is a name in code and not a declaration, a parameter or a local. Record every finding with true or false and why.
 
-- [ ] **Step 3: Write the report**
+- [x] **Step 3: Write the report**
 
 The spec leaves one question for this stage: whether a module's report strips the package prefix that all of its files share. Read a cycle's report on the yardstick, where the packages share a long prefix, and decide it in the report's last sections.
 
@@ -6520,7 +6520,7 @@ What the check found unresolved that resolution should have found: the kinds
 of use, with counts.
 ```
 
-- [ ] **Step 4: Commit, push, and stop for the user**
+- [x] **Step 4: Commit, push, and stop for the user**
 
 ```bash
 cd /Users/a-starch/work/project/oss/deslop-please
