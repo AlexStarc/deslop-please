@@ -98,13 +98,13 @@ The validation run already points at the answers: 392 files of the yardstick's 5
 - Create: `/Users/a-starch/work/project/oss/deslop-spike/Cargo.toml`
 - Create: `/Users/a-starch/work/project/oss/deslop-spike/src/main.rs`
 
-- [ ] **Step 1: Create the crate**
+- [x] **Step 1: Create the crate**
 
 ```bash
 cargo init --vcs none /Users/a-starch/work/project/oss/deslop-spike
 ```
 
-- [ ] **Step 2: Add the dependencies**
+- [x] **Step 2: Add the dependencies**
 
 Replace `[dependencies]` in `Cargo.toml` with:
 
@@ -115,7 +115,7 @@ tree-sitter-kotlin-ng = "1.1.0"
 tree-sitter-java = "0.23.5"
 ```
 
-- [ ] **Step 3: Write the failing tests**
+- [x] **Step 3: Write the failing tests**
 
 Replace `src/main.rs` with an empty `fn main() {}` followed by:
 
@@ -233,12 +233,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 4: Run them to see them fail**
+- [x] **Step 4: Run them to see them fail**
 
 Run: `cd /Users/a-starch/work/project/oss/deslop-spike && cargo test 2>&1 | tail -20`
 Expected: FAIL, `cannot find type `File``, and the same for `read_file`, `Graph` and `strongly_connected`. On the first build cargo's warnings about unused dependencies print last, so read the error lines and not only the tail.
 
-- [ ] **Step 5: Write the spike**
+- [x] **Step 5: Write the spike**
 
 Replace `fn main() {}` with everything up to the test module:
 
@@ -657,12 +657,12 @@ fn visit<'a>(walk: &mut Tarjan<'a>, node: &'a str) {
 
 An edge's evidence reads `src/x:2: import net.socket.LIMIT`: the file, the line and the import.
 
-- [ ] **Step 6: Run the tests**
+- [x] **Step 6: Run the tests**
 
 Run: `cd /Users/a-starch/work/project/oss/deslop-spike && cargo test 2>&1 | tail -30`
 Expected: `5 passed`. The first build compiles two C grammars, which takes a minute.
 
-- [ ] **Step 7: Fix what the tests show about node shapes**
+- [x] **Step 7: Fix what the tests show about node shapes**
 
 If a test fails on an import or a package, print the tree and read it: put `eprintln!("{}", tree.root_node().to_sexp())` in `read_file`, run `cargo test -- --nocapture`, and compare with the grammar's `src/node-types.json` under `~/.cargo/registry/src/*/tree-sitter-kotlin-ng-1.1.0/` or `tree-sitter-java-0.23.5/`. Fix the node kinds in `Reader::visit`, then remove the `eprintln!`.
 
@@ -673,7 +673,7 @@ The spike has no repository, so nothing is committed.
 **Files:**
 - Create: `/Users/a-starch/work/project/oss/deslop-spike/stage-0.txt` (the output, kept outside both repositories)
 
-- [ ] **Step 1: Run it**
+- [x] **Step 1: Run it**
 
 The path names HAL, so `hal-guard` stops this call until it has printed its seven chunks. Repeat the identical command until it runs.
 
@@ -683,7 +683,7 @@ cd /Users/a-starch/work/project/oss/deslop-spike && cargo run --release -- "$YAR
 
 Expected: a first line `files: 193 (kotlin N, java M)`, then the error count and each file with error nodes, a line per node that did not parse (its line, its kind, its parent's kind and what it holds, by kinds only), the timings, the graph's size and the cycles with an evidence line per edge. The root holds the modules, one directory each. A root or a source set that matches nothing makes the spike say `no Kotlin or Java file of source set` and exit with 2: an empty run must not read as a clean one.
 
-- [ ] **Step 2: Check the two numbers that decide**
+- [x] **Step 2: Check the two numbers that decide**
 
 Read `stage-0.txt` and write the two down:
 
@@ -695,13 +695,13 @@ Read `stage-0.txt` and write the two down:
 **Files:**
 - Create: `/Users/a-starch/work/project/oss/deslop-please/docs/measurements/2026-11-28-stage-0.md`
 
-- [ ] **Step 1: Read every edge of every cycle**
+- [x] **Step 1: Read every edge of every cycle**
 
 For each `cycle:` line in `stage-0.txt`, open each file named under it and read the line of the import. A cycle is **true** when, for every edge, the imported name is written in that file as a use: in a type, a call, an inheritance clause or an argument. It is **false** when the only place the name is written is a declaration of the file's own (a class or function with the same name), a parameter or local variable, or a string. The spike counts any identifier, so false cycles are expected and are what stage 1 removes.
 
 This step reads HAL files: `hal-guard` stops the first calls of a session again. Repeat each call until it runs.
 
-- [ ] **Step 2: Write the report**
+- [x] **Step 2: Write the report**
 
 Create `docs/measurements/2026-11-28-stage-0.md` in the fork:
 
@@ -753,7 +753,7 @@ Go on, or stop: GO or NO-GO, with the reason in one sentence.
 
 Fill every placeholder from `stage-0.txt` and from the check. For the syntax that does not parse, copy the node kinds from the lines `stage-0.txt` prints under the file, never the code.
 
-- [ ] **Step 3: Commit the report**
+- [x] **Step 3: Commit the report**
 
 ```bash
 cd /Users/a-starch/work/project/oss/deslop-please
@@ -766,7 +766,7 @@ git push
 
 **Files:** none
 
-- [ ] **Step 1: Apply the rule and report to the user**
+- [x] **Step 1: Apply the rule and report to the user**
 
 Report to the user whatever the numbers are. On GO the report is all the pause there is: go on to Task 1.1 without waiting for an answer. On NO-GO stop and wait.
 
