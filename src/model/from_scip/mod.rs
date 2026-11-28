@@ -1182,4 +1182,41 @@ mod tests {
             ["app"]
         );
     }
+
+    #[test]
+    fn a_kotlin_or_java_method_takes_an_instance_but_a_constructor_or_a_static_method_does_not() {
+        let mut builder = Builder::new(Syntax::Kotlin, "app");
+        let root = builder.tree.root();
+        let item = |name: &str, kind, parent| Item {
+            name: name.to_owned(),
+            owner: root,
+            module: None,
+            file: None,
+            kind,
+            parent,
+            trait_impl: false,
+            takes_self: false,
+            holds_nothing: false,
+        };
+        let parent = Some(ItemId::new(0));
+        builder.items.push(item("Queue", ItemKind::Type, None));
+        builder.symbol_of.push("Queue");
+        // A method's symbol is its name here.
+        for (name, kind) in [
+            ("Queue::size", Some(METHOD)),
+            ("Queue::init", Some(CONSTRUCTOR)),
+            ("Queue::of", Some(STATIC_METHOD)),
+            ("Queue::clear", None),
+        ] {
+            builder.items.push(item(name, ItemKind::Function, parent));
+            builder.symbol_of.push(name);
+            if let Some(kind) = kind {
+                builder.kinds.insert(name, kind);
+            }
+        }
+        builder.mark_methods();
+        for (method, takes_self) in builder.items[1..].iter().zip([true, false, false, true]) {
+            assert_eq!(method.takes_self, takes_self, "{}", method.name);
+        }
+    }
 }

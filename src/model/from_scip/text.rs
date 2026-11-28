@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     /// The text of every token of `text` but a line break.
-    fn texts(text: &str, syntax: Syntax) -> Vec<String> {
+    fn token_texts(text: &str, syntax: Syntax) -> Vec<String> {
         let source = Text::new(text.to_owned(), syntax);
         source
             .tokens
@@ -1145,6 +1145,11 @@ mod tests {
             declared("val items: List<Item>\n", kotlin, "items"),
             Declared::Annotated(false)
         );
+        // A bare name the list does not hold: the list alone decides.
+        assert_eq!(
+            declared("val name: CharSequence\n", kotlin, "name"),
+            Declared::Annotated(false)
+        );
         // No `;` ends the type: the next line does.
         assert_eq!(
             declared("val size: Int\nfun clear() {}\n", kotlin, "size"),
@@ -1274,7 +1279,7 @@ mod tests {
                 .iter()
                 .all(|token| !source.token_text(*token).starts_with("still")),
             "{:?}",
-            texts(text, Syntax::Kotlin)
+            token_texts(text, Syntax::Kotlin)
         );
         // A raw string of three quotes is one token, a quote inside and all.
         let raw = source.tokens[source.token_at(text.find("\"\"\"").unwrap()).unwrap()];
@@ -1308,7 +1313,7 @@ mod tests {
         assert_eq!(source.token_text(source.tokens[slash]), "/");
         // After a name the script reader takes for an operator, `of`, too.
         assert_eq!(
-            texts("int half = of / 2; // half\n", Syntax::Java),
+            token_texts("int half = of / 2; // half\n", Syntax::Java),
             ["int", "half", "=", "of", "/", "2", ";"]
         );
     }
@@ -1343,20 +1348,20 @@ mod tests {
     #[test]
     fn a_number_ends_where_a_kotlin_range_begins() {
         assert_eq!(
-            texts("for (i in 0..n) {}", Syntax::Kotlin),
+            token_texts("for (i in 0..n) {}", Syntax::Kotlin),
             ["for", "(", "i", "in", "0", "..", "n", ")", "{", "}"]
         );
         assert_eq!(
-            texts("for (i in 1..<n) {}", Syntax::Kotlin),
+            token_texts("for (i in 1..<n) {}", Syntax::Kotlin),
             ["for", "(", "i", "in", "1", "..<", "n", ")", "{", "}"]
         );
         assert_eq!(
-            texts("val half = 1.5", Syntax::Kotlin),
+            token_texts("val half = 1.5", Syntax::Kotlin),
             ["val", "half", "=", "1.5"]
         );
         // In Python and TypeScript `1..2` is still one number.
         for syntax in [Syntax::Python, Syntax::Script] {
-            assert_eq!(texts("x[1..2]", syntax), ["x", "[", "1..2", "]"]);
+            assert_eq!(token_texts("x[1..2]", syntax), ["x", "[", "1..2", "]"]);
         }
     }
 
@@ -1392,6 +1397,31 @@ mod tests {
         assert_eq!(
             body("void clear() { items.clear(); }", "clear", Syntax::Java),
             (false, Some(1))
+        );
+        // A body that computes, and a brace and an arrow inside the parameters.
+        assert_eq!(
+            body("total(): number { count + 1 }", "total", Syntax::Script),
+            (true, None)
+        );
+        assert_eq!(
+            body("fun total(): Int { count + 1 }", "total", Syntax::Kotlin),
+            (true, None)
+        );
+        assert_eq!(
+            body(
+                "f(cb: () => void = () => {}) { items.size }",
+                "f(",
+                Syntax::Script
+            ),
+            (false, Some(0))
+        );
+        assert_eq!(
+            body(
+                "fun f(cb: () -> Unit = {}) { items.size }",
+                "f(",
+                Syntax::Kotlin
+            ),
+            (false, Some(0))
         );
     }
 
