@@ -26,6 +26,8 @@ pub enum Language {
     Python,
     TypeScript,
     JavaScript,
+    Kotlin,
+    Java,
 }
 
 impl Language {
@@ -37,10 +39,17 @@ impl Language {
             "python" => Ok(Some(Language::Python)),
             "typescript" => Ok(Some(Language::TypeScript)),
             "javascript" => Ok(Some(Language::JavaScript)),
+            "kotlin" => Ok(Some(Language::Kotlin)),
+            "java" => Ok(Some(Language::Java)),
             other => Err(format!(
-                "unknown language '{other}': expected rust, python, typescript, javascript or auto"
+                "unknown language '{other}': expected rust, python, typescript, javascript, kotlin, java or auto"
             )),
         }
+    }
+
+    /// Kotlin and Java, one family: a Gradle module holds both.
+    pub fn is_jvm(self) -> bool {
+        matches!(self, Language::Kotlin | Language::Java)
     }
 }
 
@@ -51,6 +60,8 @@ impl fmt::Display for Language {
             Language::Python => "python",
             Language::TypeScript => "typescript",
             Language::JavaScript => "javascript",
+            Language::Kotlin => "kotlin",
+            Language::Java => "java",
         })
     }
 }
@@ -118,16 +129,19 @@ impl Project {
     }
 
     /// The name its package goes by in reports: `name` in `pyproject.toml`
-    /// or `package.json`, else its directory's.
+    /// or `package.json`, else its directory's; a Gradle module's path from
+    /// where the run started, so two modules called `ui` stay apart.
     fn name(&self) -> String {
         let declared = match self.language {
             Language::Python => pyproject_name(&self.root.join("pyproject.toml")),
             Language::TypeScript | Language::JavaScript => {
                 package_json_name(&self.root.join("package.json"))
             }
+            Language::Kotlin | Language::Java => Some(self.prefix.trim_end_matches('/').to_owned()),
             Language::Rust => None,
         };
-        let name = declared.unwrap_or_else(|| directory_name(&self.root));
+        let name = declared.filter(|name| !name.is_empty());
+        let name = name.unwrap_or_else(|| directory_name(&self.root));
         // A SCIP symbol ends a field at a space.
         name.replace(char::is_whitespace, "-")
     }
@@ -177,6 +191,8 @@ mod tests {
             Language::Python,
             Language::TypeScript,
             Language::JavaScript,
+            Language::Kotlin,
+            Language::Java,
         ] {
             assert_eq!(Language::parse(&language.to_string()), Ok(Some(language)));
         }
@@ -201,5 +217,36 @@ mod tests {
         std::fs::write(&path, "[tool.ruff]\nline-length = 1\n").unwrap();
         assert_eq!(pyproject_name(&path), None);
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_gradle_module_is_named_by_its_path_and_by_its_directory_at_the_start() {
+        let root = std::env::temp_dir().join(format!("{TOOL}-jvm-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for module in ["outer/inner", "outer/ui", "inner/ui", "with space"] {
+            let source = root.join(module).join("src/main/kotlin/x/X.kt");
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::write(source, "package x\n").unwrap();
+            std::fs::write(
+                root.join(module).join("build.gradle.kts"),
+                "plugins { java }\n",
+            )
+            .unwrap();
+        }
+        let names = |start: &Path| {
+            detect(start, None, &[])
+                .unwrap()
+                .into_iter()
+                .map(|project| project.name())
+                .collect::<Vec<_>>()
+        };
+        // Two modules called `ui` stay apart; whitespace becomes `-`.
+        assert_eq!(
+            names(&root),
+            ["inner/ui", "outer/inner", "outer/ui", "with-space"]
+        );
+        // At the start itself, the module is its directory's name.
+        assert_eq!(names(&root.join("outer/inner")), ["inner"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
