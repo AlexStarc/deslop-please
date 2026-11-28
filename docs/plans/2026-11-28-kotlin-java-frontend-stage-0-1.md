@@ -5574,8 +5574,8 @@ fn cache_dir(start: &Path, source_sets: &[String]) -> PathBuf {
         .join(format!("{:016x}", hasher.finish()))
 }
 
-/// What the index is built from: the front end's version and every file's
-/// path and hash.
+/// What the index is built from: the front end's version, the build of the
+/// program that runs, and every file's path and hash.
 fn stamp(files: &[File]) -> String {
     let mut lines: Vec<String> = files
         .iter()
@@ -5586,7 +5586,25 @@ fn stamp(files: &[File]) -> String {
         })
         .collect();
     lines.sort();
-    format!("{}\n{}\n", tree::FRONT_END_VERSION, lines.join("\n"))
+    format!(
+        "{}\n{}\n{}\n",
+        tree::FRONT_END_VERSION,
+        build(),
+        lines.join("\n")
+    )
+}
+
+/// The running program's build, by when it was last written and how long it
+/// is: a rebuilt front end never reads an old index, whichever version it
+/// says. Nothing, where the program cannot be known.
+fn build() -> String {
+    let Some(program) = std::env::current_exe().ok() else {
+        return String::new();
+    };
+    let Ok(written) = std::fs::metadata(&program) else {
+        return String::new();
+    };
+    format!("{:?} {}", written.modified().ok(), written.len())
 }
 
 /// What is written to the stamp file: the stamp, then the files that did not
@@ -5699,6 +5717,7 @@ mod tests {
 ```
 
 
+
 In `src/languages/index.rs`, the cache is shared: `fn cache_root()` becomes `pub(super) fn cache_root()`.
 
 In `src/languages/mod.rs`: `mod jvm;` with the other modules, `pub use jvm::JvmBuild;` under `pub use detect::detect;`, and the module's doc comment names the two languages:
@@ -5803,7 +5822,7 @@ and before `return Ok(true);` in the `--update-allow` branch, and again after th
 Run: `cargo test --release -- a_gradle_module a_module_with 2>&1 | tail -40`
 Expected: PASS. On the mixed module: `error[module-cycle]: 2 modules in `queue` use each other in a circle`.
 
-The cache's stamp and its reading have a unit test, checked by mutation: the same files in another order are read again, a changed file, one more file, two files' texts swapped, a line that is not `count path` and a line with no space are not. What no test can hold is that the front end's version is part of the stamp, since the code takes no version as input. The binary was run by hand on a small tree of two modules: cold it prints that it indexes, warm it reads the cache, one changed file indexes again, `--source-set` adds a source set and one that no module has is an error, and a start inside a module names it by its directory.
+The cache's stamp and its reading have a unit test, checked by mutation: the same files in another order are read again, a changed file, one more file, two files' texts swapped, a line that is not `count path` and a line with no space are not. The stamp holds the running program's build too, by when it was last written and how long it is. That was added in the execution: the version is raised by hand, and the first time it mattered a rebuilt program read the index of the build before it, in the integration tests and in a hand run alike. With the build in the stamp a rebuilt program indexes again, and one that was not rebuilt reads its cache. The binary was run by hand on a small tree of two modules: cold it prints that it indexes, warm it reads the cache, one changed file indexes again, `--source-set` adds a source set and one that no module has is an error, and a start inside a module names it by its directory.
 
 ```bash
 cargo fmt
@@ -5822,7 +5841,7 @@ Each fixture holds its Gradle module in a subdirectory named after the Rust crat
 - Create: `tests/fixtures/kt_clean/**`, `tests/fixtures/java_clean/**`
 - Modify: `tests/languages.rs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 At the end of `tests/languages.rs`:
 
@@ -5834,8 +5853,9 @@ fn kotlin_and_java_report_what_rust_reports_for_the_same_code() {
     for family in ["kt_module_cycle", "java_module_cycle"] {
         let net = run(&project(family, None, family), &[]);
         assert!(
-            net.stdout
-                .contains("error[module-cycle]: 2 modules in `netlib::net` use each other in a circle"),
+            net.stdout.contains(
+                "error[module-cycle]: 2 modules in `netlib::net` use each other in a circle"
+            ),
             "{family}: {}",
             net.stdout
         );
@@ -5846,7 +5866,11 @@ fn kotlin_and_java_report_what_rust_reports_for_the_same_code() {
                 .collect();
             vec![format!("module-cycle {}", members.join(","))]
         };
-        assert_eq!(variant_keys(family, None), cycle(&["kinds", "socket"]), "{family}");
+        assert_eq!(
+            variant_keys(family, None),
+            cycle(&["kinds", "socket"]),
+            "{family}"
+        );
         // Through a relay, three; moved away, or only tests making it, none.
         assert_eq!(
             variant_keys(family, Some("relayed")),
@@ -5854,13 +5878,21 @@ fn kotlin_and_java_report_what_rust_reports_for_the_same_code() {
             "{family}"
         );
         for variant in ["moved", "for_tests"] {
-            assert_eq!(variant_keys(family, Some(variant)), NONE, "{family} {variant}");
+            assert_eq!(
+                variant_keys(family, Some(variant)),
+                NONE,
+                "{family} {variant}"
+            );
         }
     }
     for family in ["kt_clean", "java_clean"] {
         let clean = run(&project(family, None, family), &[]);
         assert_eq!(clean.code, Some(0), "{}", clean.stderr);
-        assert!(clean.stdout.contains("deslop-please: ok"), "{}", clean.stdout);
+        assert!(
+            clean.stdout.contains("deslop-please: ok"),
+            "{}",
+            clean.stdout
+        );
         assert_eq!(variant_keys(family, None), NONE, "{family}");
     }
 }
@@ -5868,13 +5900,26 @@ fn kotlin_and_java_report_what_rust_reports_for_the_same_code() {
 #[test]
 fn a_long_kotlin_or_java_file_and_a_wide_directory_are_reported() {
     for (family, file, directory, extension) in [
-        ("kt_clean", "clean/src/main/kotlin/clean/socket/Socket.kt", "clean/src/main/kotlin/clean/many", "kt"),
-        ("java_clean", "clean/src/main/java/clean/socket/Socket.java", "clean/src/main/java/clean/many", "java"),
+        (
+            "kt_clean",
+            "clean/src/main/kotlin/clean/socket/Socket.kt",
+            "clean/src/main/kotlin/clean/many",
+            "kt",
+        ),
+        (
+            "java_clean",
+            "clean/src/main/java/clean/socket/Socket.java",
+            "clean/src/main/java/clean/many",
+            "java",
+        ),
     ] {
         let root = project(family, None, &format!("{family}-layout"));
         let original = std::fs::read_to_string(root.join(file)).unwrap();
         // 2,000 lines, and 15 files: at the most, not past it.
-        let padded = format!("{original}{}", "\n".repeat(2_000 - original.lines().count()));
+        let padded = format!(
+            "{original}{}",
+            "\n".repeat(2_000 - original.lines().count())
+        );
         std::fs::write(root.join(file), &padded).unwrap();
         for n in 1..=15 {
             write(&root, &format!("{directory}/part{n}.{extension}"), "");
@@ -5885,7 +5930,10 @@ fn a_long_kotlin_or_java_file_and_a_wide_directory_are_reported() {
         std::fs::write(root.join(file), format!("{padded}\n")).unwrap();
         assert_eq!(
             keys(&root, &[]),
-            [format!("long-file {file}"), format!("wide-directory {directory}/")],
+            [
+                format!("long-file {file}"),
+                format!("wide-directory {directory}/")
+            ],
             "{family}"
         );
     }
@@ -5913,11 +5961,18 @@ fn a_source_set_is_read_when_named_and_a_tree_without_gradle_needs_the_language_
     // Read together, the two types name each other: a cycle of the modules and of the types.
     assert_eq!(
         keys(&root, &["--source-set", "flavorOne"]),
-        ["module-cycle app::cycle,app::main", "tangle app::cycle::Cycle,app::main::Used"]
+        [
+            "module-cycle app::cycle,app::main",
+            "tangle app::cycle::Cycle,app::main::Used"
+        ]
     );
     let unknown = run(&root, &["--source-set", "nope"]);
     assert_eq!(unknown.code, Some(2));
-    assert!(unknown.stderr.contains("--source-set nope"), "{}", unknown.stderr);
+    assert!(
+        unknown.stderr.contains("--source-set nope"),
+        "{}",
+        unknown.stderr
+    );
 
     let loose = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("languages")
@@ -5935,18 +5990,22 @@ fn a_source_set_is_read_when_named_and_a_tree_without_gradle_needs_the_language_
     );
     assert_eq!(run(&loose, &[]).code, Some(2));
     // Either name takes the directory; the two types name each other, so it is a tangle too.
-    let expected = ["module-cycle loose-jvm::a,loose-jvm::b", "tangle loose-jvm::a::A,loose-jvm::b::B"];
+    let expected = [
+        "module-cycle loose-jvm::a,loose-jvm::b",
+        "tangle loose-jvm::a::A,loose-jvm::b::B",
+    ];
     assert_eq!(keys(&loose, &["--language", "kotlin"]), expected);
     assert_eq!(keys(&loose, &["--language", "java"]), expected);
 }
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+
+- [x] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- kotlin_and_java_report 2>&1 | tail -30`
 Expected: FAIL: `no such file or directory` for `tests/fixtures/kt_module_cycle`.
 
-- [ ] **Step 3: Write the fixtures**
+- [x] **Step 3: Write the fixtures**
 
 Kotlin, `module_cycle`:
 
@@ -6330,12 +6389,14 @@ public final class Socket {
 }
 ```
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --release --test languages 2>&1 | tail -40`
 Expected: PASS, with `kotlin_and_java_report_what_rust_reports_for_the_same_code`, `a_long_kotlin_or_java_file_and_a_wide_directory_are_reported` and `a_source_set_is_read_when_named_..` among them. If a fixture reports a lint the Rust fixture does not, print the run's output: the test's panic message holds the keys and the report; find which name was resolved that should not have been, and fix the walker or the resolver, never the expected keys.
 
-- [ ] **Step 5: Commit**
+What the keys of the fixtures hold, by mutation of the resolver: a rebuilt front end without its explicit imports fails this test, and so does one without the names of the same package; a front end that drops every `Type.member` still passes it, since a module cycle needs one resolved name between two packages, and that rule is the table's unit tests' to hold.
+
+- [x] **Step 5: Commit**
 
 ```bash
 cargo fmt
