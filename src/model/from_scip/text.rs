@@ -833,7 +833,7 @@ fn read(text: &str, syntax: Syntax) -> Vec<Token> {
                 Some(length) => (Some(Kind::Literal), length),
                 None => (Some(Kind::Punct), 1),
             },
-            b'0'..=b'9' => (Some(Kind::Literal), number(rest)),
+            b'0'..=b'9' => (Some(Kind::Literal), number(rest, jvm)),
             b'(' | b'[' | b'{' => {
                 depth += 1;
                 (Some(Kind::Open), 1)
@@ -986,9 +986,17 @@ fn regex(rest: &str) -> Option<usize> {
     None
 }
 
-fn number(rest: &str) -> usize {
-    rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-        .unwrap_or(rest.len())
+/// The length of the number at `rest`. Kotlin and Java write a range `0..n`
+/// with no space: there the number ends at the first `..`, so that `n` is read.
+fn number(rest: &str, range: bool) -> usize {
+    let length = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(rest.len());
+    if range {
+        rest[..length].find("..").unwrap_or(length)
+    } else {
+        length
+    }
 }
 
 #[cfg(test)]
@@ -998,6 +1006,17 @@ mod tests {
     fn access(text: &str, syntax: Syntax, needle: &str) -> Access {
         let source = Text::new(text.to_owned(), syntax);
         source.access(source.position(text.rfind(needle).unwrap()))
+    }
+
+    /// The text of every token of `text` but a line break.
+    fn texts(text: &str, syntax: Syntax) -> Vec<String> {
+        let source = Text::new(text.to_owned(), syntax);
+        source
+            .tokens
+            .iter()
+            .filter(|token| token.kind != Kind::Newline)
+            .map(|token| source.token_text(*token).to_owned())
+            .collect()
     }
 
     #[test]
@@ -1275,5 +1294,25 @@ mod tests {
         let source = Text::new(text.to_owned(), Syntax::Kotlin);
         let at = source.position(text.find("MOST").unwrap());
         assert_eq!(source.declared(at), Declared::Initialized(true));
+    }
+
+    #[test]
+    fn a_number_ends_where_a_kotlin_range_begins() {
+        assert_eq!(
+            texts("for (i in 0..n) {}", Syntax::Kotlin),
+            ["for", "(", "i", "in", "0", "..", "n", ")", "{", "}"]
+        );
+        assert_eq!(
+            texts("for (i in 1..<n) {}", Syntax::Kotlin),
+            ["for", "(", "i", "in", "1", "..<", "n", ")", "{", "}"]
+        );
+        assert_eq!(
+            texts("val half = 1.5", Syntax::Kotlin),
+            ["val", "half", "=", "1.5"]
+        );
+        // In Python and TypeScript `1..2` is still one number.
+        for syntax in [Syntax::Python, Syntax::Script] {
+            assert_eq!(texts("x[1..2]", syntax), ["x", "[", "1..2", "]"]);
+        }
     }
 }
