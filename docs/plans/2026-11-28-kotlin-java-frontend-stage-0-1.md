@@ -18,7 +18,7 @@
 
 **Toolchain.** Rust 1.100 from Homebrew (`cargo`, `rustc`, `rustfmt`, `clippy` on PATH), Apple clang (the grammars compile C). CI pins Rust 1.99.0, so use nothing released after 1.99.
 
-**Checked already.** On 2026-11-28 the code in this plan was assembled from these pages in a scratch copy of the fork, which is deleted and is not a starting point: it compiled, its 140 unit tests and the 13 tests of `tests/languages.rs` passed, clippy with `-D warnings` was silent, and a read-only run on the yardstick took 1.1 seconds cold. So when a step fails, the cause is in how the step was applied, not in what the plan asks for. `cargo fmt` reflows some of the code below; that is expected.
+**Checked already, in part.** On 2026-11-28 most of the code in this plan was assembled from these pages in a scratch copy of the fork, which is deleted and is not a starting point. What was assembled compiled and its tests passed, clippy with `-D warnings` was silent, and a read-only run on the yardstick took 1.1 seconds cold. The spike was assembled and tested after a first review of this plan; the branches that review corrected were not assembled again. The code below was transcribed by hand, so a slip in it is possible: when a step fails, the plan's code is the first suspect, and the tests in the plan are what says what is right. `cargo fmt` reflows some of it; that is expected.
 
 **`rust-analyzer` is not installed on this machine.** `tests/end_to_end.rs`, the Rust fixtures, and the tool run on its own Rust code fail before this plan's first change and after its last, with `rust-analyzer is not on PATH`. CI has it. Judge the suite by everything else, and do not install it for this plan.
 
@@ -30,7 +30,7 @@ cargo fmt --check                             # CI fails on unformatted code
 cargo clippy --release --all-targets --locked -- -D warnings
 ```
 
-`--locked` needs a `Cargo.lock` that lists every dependency. After Task 1.2, commit the `Cargo.lock` that `cargo build` writes.
+`--locked` needs a `Cargo.lock` that lists every dependency. Task 1.1 commits the `Cargo.lock` that `cargo build` writes, so that `--locked` works from then on.
 
 **Conventions of the repository, which every task follows.**
 
@@ -399,9 +399,10 @@ impl Reader<'_> {
                 let target = parts
                     .iter()
                     .find(|part| matches!(part.kind(), "qualified_identifier" | "identifier" | "scoped_identifier"))
-                    .map(|part| self.text(part).to_owned())
+                    .map(|part| self.text(*part).to_owned())
                     .unwrap_or_default();
-                let star = parts.iter().any(|part| part.kind() == "*");
+                // Kotlin writes an unnamed `*`; Java a named `asterisk`.
+                let star = parts.iter().any(|part| matches!(part.kind(), "*" | "asterisk"));
                 let alias = parts
                     .windows(2)
                     .find(|pair| pair[0].kind() == "as")
@@ -501,7 +502,7 @@ fn package_of<'a>(target: &str, packages: &'a BTreeSet<String>) -> Option<&'a St
     let parts: Vec<&str> = target.split('.').collect();
     (1..=parts.len())
         .rev()
-        .filter_map(|length| packages.get(parts[..length].join(".")))
+        .filter_map(|length| packages.get(&parts[..length].join(".")))
         .next()
 }
 
@@ -545,7 +546,7 @@ fn strongly_connected(edges: &BTreeMap<(String, String), String>) -> Vec<Vec<Str
     walk.components
 }
 
-fn visit(walk: &mut Tarjan<'_>, node: &str) {
+fn visit<'a>(walk: &mut Tarjan<'a>, node: &'a str) {
     walk.index.insert(node, walk.next);
     walk.low.insert(node, walk.next);
     walk.next += 1;
@@ -709,7 +710,6 @@ The model reads each file's text through `Text`, which tokenizes it. The two lan
 - Modify: `Cargo.toml`
 - Modify: `src/model/from_scip/mod.rs`
 - Modify: `src/model/from_scip/text.rs`
-- Modify: `src/model/mod.rs`
 
 - [ ] **Step 1: Add the dependencies**
 
@@ -839,10 +839,11 @@ impl Syntax {
 }
 ```
 
-In `build`, the loop over the documents. A document the index names a language of reads its own syntax:
+In `build`, the loop over the documents keeps its header and gains one line. A document the index names a language of reads its own syntax:
 
 ```rust
-    for document in documents.into_iter().zip(modules) {
+    for (document, module) in documents.into_iter().zip(modules) {
+        // A document the index names a language of reads its own syntax.
         let syntax = document.language.and_then(Syntax::of).unwrap_or(syntax);
         let text = Text::new(read(&document.path)?, syntax);
         builder.add_document(document, module, text, prefix);
@@ -1441,7 +1442,7 @@ mod tests {
 
     #[test]
     fn a_file_declares_its_types_methods_constants_and_enum_entries() {
-        let facts = facts("package net.queue\n\nconst val MOST = 16\n\nenum class State { IDLE, PAID }\n\nclass Queue(private val limit: Int) {\n    companion object {\n        fun of(limit: Int): Queue = Queue(limit)\n    }\n\n    fun push(task: Int): Boolean = task < limit\n}\n\nfun listen(limit: Int): Queue = Queue.of(limit)\n");
+        let facts = facts("package net.queue\n\nconst val MOST = 16\n\nenum class State { IDLE, PAID }\n\nclass Queue(private val limit: Int) {\n    companion object {\n        fun of(limit: Int): Queue = Queue(limit)\n    }\n\n    constructor() : this(0)\n\n    fun push(task: Int): Boolean = task < limit\n}\n\nfun listen(limit: Int): Queue = Queue.of(limit)\n");
         assert_eq!(facts.package.as_ref().map(|(name, _)| name.as_str()), Some("net.queue"));
         assert_eq!(facts.errors, 0);
         assert_eq!(
@@ -1454,6 +1455,7 @@ mod tests {
                 ("Queue".to_owned(), Kind::Class),
                 ("Queue::Companion".to_owned(), Kind::Class),
                 ("Queue::Companion::of".to_owned(), Kind::StaticMethod),
+                ("Queue::<constructor>".to_owned(), Kind::Constructor),
                 ("Queue::push".to_owned(), Kind::Method),
                 ("listen".to_owned(), Kind::Function),
             ]
@@ -1463,8 +1465,9 @@ mod tests {
 
     #[test]
     fn names_are_uses_and_declarations_are_not() {
-        let facts = facts("package net.app\n\nimport net.queue.Queue\nimport net.util.*\nimport net.log.Log as L\n\nclass App(val queue: Queue) {\n    fun run(task: Int) {\n        val copy = queue\n        L.info(task)\n        State.IDLE\n        this.hashCode()\n        Queue::class\n        emptyList<String>()\n    }\n}\n");
-        assert_eq!(names(&facts), ["Queue", "L.info", "State.IDLE", "hashCode", "Queue", "emptyList"]);
+        let facts = facts("package net.app\n\nimport net.queue.Queue\nimport net.util.*\nimport net.log.Log as L\n\nclass App(val queue: Queue) {\n    fun run(task: Int) {\n        val copy = queue\n        Config(size = 1)\n        L.info(task)\n        State.IDLE\n        this.hashCode()\n        Queue::class\n        emptyList<String>()\n    }\n}\n");
+        // `size`, the name of an argument, is no use.
+        assert_eq!(names(&facts), ["Queue", "Config", "L.info", "State.IDLE", "hashCode", "Queue", "emptyList"]);
         assert_eq!(
             facts.imports,
             [
@@ -1816,9 +1819,15 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             | "setter" => self.without_names(node),
             "label" | "lambda_parameters" => {}
             "value_argument" => {
-                // `f(name = ..)`: the name is a parameter's, not an item's.
-                let name = node.child_by_field_name("name");
-                self.except(node, &name.into_iter().collect::<Vec<_>>());
+                // `f(name = ..)`: the name is a parameter's, not an item's. The
+                // grammar gives it no field: it is the identifier before `=`.
+                let parts = all_children(node);
+                let skip: Vec<Node> = parts
+                    .windows(2)
+                    .find(|pair| pair[0].kind() == "identifier" && pair[1].kind() == "=")
+                    .map(|pair| vec![pair[0]])
+                    .unwrap_or_default();
+                self.except(node, &skip);
             }
             "lambda_literal" => {
                 let mut names = HashSet::from(["it".to_owned()]);
@@ -1918,7 +1927,11 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             (_, Some(_)) if self.objects.last() == Some(&true) => Kind::StaticMethod,
             (_, Some(_)) => Kind::Method,
         };
-        self.declare(name, kind, node, false);
+        match kind {
+            // As the spec says, and scip-typescript writes it.
+            Kind::Constructor => self.declare_as("<constructor>", self.range(name), kind, self.range(node), false),
+            _ => self.declare(name, kind, node, false),
+        }
         let skip: Vec<Node> = [Some(name), self.named(node, "type_parameters")]
             .into_iter()
             .flatten()
@@ -2034,14 +2047,14 @@ impl<'text, 'lines> Walker<'text, 'lines> {
     }
 
     /// The names that parameters and local variables take inside `node`: the
-    /// first name of every `parameter`, `class_parameter` and
-    /// `variable_declaration`, and every name of a lambda's.
+    /// first name of every `parameter`, `class_parameter`,
+    /// `variable_declaration` and `catch_block`, and every name of a lambda's.
     fn locals_in(&self, node: Node) -> HashSet<String> {
         let mut names = HashSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             match current.kind() {
-                "parameter" | "class_parameter" | "variable_declaration" => {
+                "parameter" | "class_parameter" | "variable_declaration" | "catch_block" => {
                     if let Some(name) = self.first_name(current) {
                         names.insert(self.text(name).to_owned());
                     }
@@ -2121,7 +2134,7 @@ mod tests {
 
     #[test]
     fn a_file_declares_its_types_methods_constants_and_enum_entries() {
-        let facts = facts("package net.queue;\n\npublic final class Queue {\n    public static final int MOST = 16;\n    private final int limit;\n\n    public static Queue of(int limit) { return new Queue(limit); }\n\n    public boolean push(int task) { return task < limit; }\n}\n\nenum State { IDLE, PAID }\n");
+        let facts = facts("package net.queue;\n\npublic final class Queue {\n    public static final int MOST = 16;\n    private final int limit;\n\n    private Queue(int limit) { this.limit = limit; }\n\n    public static Queue of(int limit) { return new Queue(limit); }\n\n    public boolean push(int task) { return task < limit; }\n}\n\nenum State { IDLE, PAID }\n");
         assert_eq!(facts.package.as_ref().map(|(name, _)| name.as_str()), Some("net.queue"));
         assert_eq!(facts.errors, 0);
         assert_eq!(
@@ -2129,6 +2142,7 @@ mod tests {
             [
                 ("Queue".to_owned(), Kind::Class),
                 ("Queue::MOST".to_owned(), Kind::Constant),
+                ("Queue::<constructor>".to_owned(), Kind::Constructor),
                 ("Queue::of".to_owned(), Kind::StaticMethod),
                 ("Queue::push".to_owned(), Kind::Method),
                 ("State".to_owned(), Kind::Enum),
@@ -2140,7 +2154,7 @@ mod tests {
 
     #[test]
     fn names_are_uses_and_declarations_are_not() {
-        let facts = facts("package net.app;\n\nimport java.util.List;\nimport static net.queue.Queue.MOST;\n\nclass App {\n    void run(List<String> names) {\n        for (String name : names) { System.out.println(name); }\n        int room = MOST - 1;\n        this.hashCode();\n        new net.queue.Queue();\n    }\n}\n");
+        let facts = facts("package net.app;\n\nimport java.util.List;\nimport static net.queue.Queue.MOST;\nimport net.util.*;\n\nclass App {\n    void run(List<String> names) {\n        for (String name : names) { System.out.println(name); }\n        int room = MOST - 1;\n        this.hashCode();\n        new net.queue.Queue();\n    }\n}\n");
         assert_eq!(
             names(&facts),
             ["List", "String", "String", "System.out.println", "MOST", "hashCode", "net.queue.Queue"]
@@ -2150,6 +2164,7 @@ mod tests {
             [
                 Import::Named { name: "List".to_owned(), target: parts("java.util.List") },
                 Import::Named { name: "MOST".to_owned(), target: parts("net.queue.Queue.MOST") },
+                Import::Star { target: parts("net.util") },
             ]
         );
     }
@@ -2173,7 +2188,7 @@ mod tests {
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- tree::java 2>&1 | tail -15`
-Expected: FAIL: the file is not part of the crate yet.
+Expected: `0 passed; 0 failed` for that filter: the file is not part of the crate yet.
 
 - [ ] **Step 3: Write the walker**
 
@@ -2253,13 +2268,18 @@ impl<'text, 'lines> Walker<'text, 'lines> {
     }
 
     fn declare(&mut self, name: Node, kind: Kind, whole: Node) {
+        let written = self.range(name);
+        self.declare_as(self.text(name), written, kind, self.range(whole));
+    }
+
+    /// A declaration called `name`, whose name is written at `written`.
+    fn declare_as(&mut self, name: &str, written: Range, kind: Kind, whole: Range) {
         let mut path = self.types.clone();
-        path.push(self.text(name).to_owned());
-        let (name, whole) = (self.range(name), self.range(whole));
+        path.push(name.to_owned());
         self.facts.declarations.push(Declaration {
             path,
             kind,
-            name,
+            name: written,
             whole,
             companion: false,
         });
@@ -2375,7 +2395,11 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             "method_declaration" => Kind::Method,
             _ => Kind::Constructor,
         };
-        self.declare(name, kind, node);
+        match kind {
+            // As the spec says, and scip-typescript writes it.
+            Kind::Constructor => self.declare_as("<constructor>", self.range(name), kind, self.range(node)),
+            _ => self.declare(name, kind, node),
+        }
         let skip: Vec<Node> = [Some(name), node.child_by_field_name("type_parameters")]
             .into_iter()
             .flatten()
@@ -2490,7 +2514,9 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             return;
         };
         let segments: Vec<String> = self.text(*target).split('.').map(str::to_owned).collect();
-        let import = if parts.iter().any(|part| part.kind() == "*") {
+        // Java writes the star of `import a.b.*` as a node of its own, `asterisk`.
+        let star = parts.iter().any(|part| matches!(part.kind(), "*" | "asterisk"));
+        let import = if star {
             Import::Star { target: segments }
         } else {
             let name = segments.last().cloned().unwrap_or_default();
@@ -2748,7 +2774,7 @@ mod tests {
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- tree::table 2>&1 | tail -15`
-Expected: FAIL: the file is not part of the crate yet.
+Expected: `0 passed; 0 failed` for that filter: the file is not part of the crate yet.
 
 - [ ] **Step 3: Write the table and the resolver**
 
@@ -3060,7 +3086,8 @@ In `mod tests` in `src/languages/tree/mod.rs`:
             },
         ];
         let indexed = index(&sources);
-        assert_eq!((indexed.files, indexed.with_errors), (2, 0));
+        assert_eq!(indexed.files, 2);
+        assert!(indexed.unparsed.is_empty(), "{:?}", indexed.unparsed);
         let read = crate::scip::read(&indexed.bytes).unwrap();
         assert_eq!(read.documents.len(), 2);
         let socket = &read.documents[1];
@@ -3123,7 +3150,8 @@ pub struct Source<'a> {
 pub struct Indexed {
     pub bytes: Vec<u8>,
     pub files: usize,
-    pub with_errors: usize,
+    /// Each file that did not parse cleanly, with its count of error nodes.
+    pub unparsed: Vec<(String, usize)>,
 }
 
 /// The SCIP index of `sources`. Every symbol's package field is its file's `module`.
@@ -3146,7 +3174,12 @@ pub fn index(sources: &[Source<'_>]) -> Indexed {
         .map(|(source, (facts, _))| document(source, facts, &table))
         .collect();
     Indexed {
-        with_errors: reads.iter().filter(|(facts, _)| facts.errors > 0).count(),
+        unparsed: sources
+            .iter()
+            .zip(&reads)
+            .filter(|(_, (facts, _))| facts.errors > 0)
+            .map(|(source, (facts, _))| (source.path.to_owned(), facts.errors))
+            .collect(),
         files: sources.len(),
         bytes: scip::index(&documents),
     }
@@ -3281,7 +3314,7 @@ Expected: PASS, fourteen tests.
 - [ ] **Step 5: Read what clippy says of the new code, then commit**
 
 Run: `cargo clippy --release --all-targets --locked 2>&1 | grep -A12 -E '^error|^warning' | grep -B2 -A10 'languages/tree' | head -80`
-Expected: nothing for `src/languages/tree` but the one warning that `FRONT_END_VERSION` is never used, which Task 1.9 removes. Take every other suggestion: the plan's code was written without a compiler, and clippy is its first reader with one. `-D warnings` comes in Task 1.11, when everything is used.
+Expected: nothing for `src/languages/tree` but the one warning that `FRONT_END_VERSION` is never used, which Task 1.9 removes. Take every other suggestion: clippy reads the code as a compiler would, which a transcript does not. `-D warnings` comes in Task 1.11, when everything is used.
 
 ```bash
 cargo fmt
@@ -3947,7 +3980,7 @@ fn a_gradle_modules_kotlin_and_java_files_are_one_project() {
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- a_gradle_module 2>&1 | tail -30`
-Expected: FAIL: `describe` says `. (java)` for the module, and the run on the mixed module ends with `not inside a Cargo workspace, and no pyproject.toml ...` or reports nothing, since no index is built.
+Expected: FAIL: `describe` says `. (kotlin)` for the module, without `java`, and the run on the mixed module finds the Gradle module but reports nothing, since no index is built.
 
 - [ ] **Step 3: Build the index once a run**
 
@@ -3967,19 +4000,24 @@ use super::index::cache_root;
 use super::{tree, Project};
 use crate::{Error, TOOL};
 
+/// A file to index: its module's name, its path in the index, and its text.
+type File = (String, String, String);
+/// A file that did not parse cleanly, and its count of error nodes.
+type Unparsed = (String, usize);
+
 /// The index of a run's JVM files.
 pub struct JvmBuild {
     bytes: Vec<u8>,
     files: usize,
-    with_errors: usize,
+    /// Each file that did not parse cleanly, with its count of error nodes.
+    unparsed: Vec<Unparsed>,
 }
 
 impl JvmBuild {
     /// The index of the JVM projects among `projects`, or `None` when there
     /// are none.
     pub fn new(start: &Path, source_sets: &[String], projects: &[Project]) -> Result<Option<JvmBuild>, Error> {
-        // (the module's name, the path in the index, the text)
-        let mut files: Vec<(String, String, String)> = Vec::new();
+        let mut files: Vec<File> = Vec::new();
         let mut modules = 0;
         for project in projects.iter().filter(|project| project.language.is_jvm()) {
             modules += 1;
@@ -3995,8 +4033,8 @@ impl JvmBuild {
             return Ok(None);
         }
         let directory = cache_dir(start, source_sets);
-        if let Some((bytes, with_errors)) = cached(&directory, &files) {
-            return Ok(Some(JvmBuild { bytes, files: files.len(), with_errors }));
+        if let Some((bytes, unparsed)) = cached(&directory, &files) {
+            return Ok(Some(JvmBuild { bytes, files: files.len(), unparsed }));
         }
         eprintln!(
             "{TOOL}: indexing {} Kotlin and Java files of {} Gradle module{}",
@@ -4011,24 +4049,31 @@ impl JvmBuild {
         let indexed = tree::index(&sources);
         let _ = std::fs::create_dir_all(&directory);
         write(&directory.join("index.scip"), &indexed.bytes)?;
-        write(
-            &directory.join("index.stamp"),
-            format!("{}errors {}\n", stamp(&files), indexed.with_errors).as_bytes(),
-        )?;
-        Ok(Some(JvmBuild { bytes: indexed.bytes, files: indexed.files, with_errors: indexed.with_errors }))
+        write(&directory.join("index.stamp"), stored(&files, &indexed.unparsed).as_bytes())?;
+        Ok(Some(JvmBuild {
+            bytes: indexed.bytes,
+            files: indexed.files,
+            unparsed: indexed.unparsed,
+        }))
     }
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// The line that ends a run where some file did not parse cleanly.
+    /// The lines that end a run where some file did not parse cleanly: how
+    /// many, and which.
     pub fn warn(&self) {
-        if self.with_errors > 0 {
-            eprintln!(
-                "{TOOL}: {} of {} Kotlin and Java files did not parse cleanly; names inside their error nodes are missed",
-                self.with_errors, self.files
-            );
+        if self.unparsed.is_empty() {
+            return;
+        }
+        eprintln!(
+            "{TOOL}: {} of {} Kotlin and Java files did not parse cleanly; names inside their error nodes are missed",
+            self.unparsed.len(),
+            self.files
+        );
+        for (path, errors) in &self.unparsed {
+            eprintln!("  {path}: {errors} error node{}", if *errors == 1 { "" } else { "s" });
         }
     }
 }
@@ -4043,8 +4088,8 @@ fn cache_dir(start: &Path, source_sets: &[String]) -> PathBuf {
 }
 
 /// What the index is built from: the front end's version and every file's
-/// path and hash. The last line counts the files that did not parse.
-fn stamp(files: &[(String, String, String)]) -> String {
+/// path and hash.
+fn stamp(files: &[File]) -> String {
     let mut lines: Vec<String> = files
         .iter()
         .map(|(_, path, text)| {
@@ -4057,14 +4102,30 @@ fn stamp(files: &[(String, String, String)]) -> String {
     format!("{}\n{}\n", tree::FRONT_END_VERSION, lines.join("\n"))
 }
 
-/// The cached index of exactly these files, with how many did not parse.
-fn cached(directory: &Path, files: &[(String, String, String)]) -> Option<(Vec<u8>, usize)> {
+/// What is written to the stamp file: the stamp, then the files that did not
+/// parse.
+fn stored(files: &[File], unparsed: &[Unparsed]) -> String {
+    let mut stored = stamp(files);
+    stored.push_str(&format!("errors {}\n", unparsed.len()));
+    for (path, errors) in unparsed {
+        stored.push_str(&format!("{errors} {path}\n"));
+    }
+    stored
+}
+
+/// The cached index of exactly these files, with the files that did not parse.
+fn cached(directory: &Path, files: &[File]) -> Option<(Vec<u8>, Vec<Unparsed>)> {
     let stored = std::fs::read_to_string(directory.join("index.stamp")).ok()?;
-    if !stored.starts_with(&stamp(files)) {
+    let stamp = stamp(files);
+    if !stored.starts_with(&stamp) {
         return None;
     }
-    let with_errors = stored.trim_end().rsplit_once("errors ")?.1.parse().ok()?;
-    Some((std::fs::read(directory.join("index.scip")).ok()?, with_errors))
+    let mut unparsed = Vec::new();
+    for line in stored[stamp.len()..].lines().skip(1) {
+        let (errors, path) = line.split_once(' ')?;
+        unparsed.push((path.to_owned(), errors.parse().ok()?));
+    }
+    Some((std::fs::read(directory.join("index.scip")).ok()?, unparsed))
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -4764,10 +4825,12 @@ Expected: the first line of `stage-1.txt` says `indexing N Kotlin and Java files
 - [ ] **Step 2: Read the numbers against criteria 1 to 3**
 
 - **Criterion 1**, a cold run under 5 seconds: the `in .. s` the command prints.
-- **Criterion 2**, the share of files with error nodes: the last line of `stage-1.txt` when any did not parse. To name the syntax that did not parse, add `eprintln!("{}", tree.root_node().to_sexp())` to `read` in `src/languages/tree/mod.rs` for one run, find the `ERROR` node and its parent's kind, and remove the line again.
+- **Criterion 2**, the share of files with error nodes: the lines `warn()` prints at the end of `stage-1.txt`, which name each file. To name the syntax that did not parse, add `eprintln!("{}", tree.root_node().to_sexp())` to `read` in `src/languages/tree/mod.rs` for one run, find the `ERROR` node and its parent's kind, and remove the line again. Criterion 2 counts Kotlin files, as the spec words it; write both numbers, Kotlin alone and Kotlin and Java together.
 - **Criterion 3**, every `module-cycle` finding true: for each one, read its `= note:` lines, open the files, and check that each use is a name in code and not a declaration, a parameter or a local. Record every finding with true or false and why.
 
 - [ ] **Step 3: Write the report**
+
+The spec leaves one question for this stage: whether a module's report strips the package prefix that all of its files share. Read a cycle's report on the yardstick, where the packages share a long prefix, and decide it in the report's last sections.
 
 `docs/measurements/2026-11-28-stage-1.md`:
 
@@ -4795,9 +4858,13 @@ Properties and other fields are not declared yet, so `field-leak` cannot fire.
 
 | Measure | Value |
 | --- | --- |
-| Files, `main` and test source sets | N |
+| Files, `main` and test source sets | N (Kotlin N1, Java N2) |
 | Modules with sources | M |
-| Files with error nodes | K (P%) |
+| Files with error nodes | K of N (P%); K1 of N1 Kotlin files (P1%) |
+
+Files with error nodes, and what does not parse in them:
+
+- `src/main/.../X.kt`: 2 error nodes (the node's kind and its parent's, never the code)
 
 ## Criterion 3: the cycles
 
@@ -4811,6 +4878,11 @@ Cycles found: C. Checked by hand: all.
 
 For the record, not a criterion: tangle T, shallow-module S, wide-directory W,
 long-file L.
+
+## The spec's open question
+
+Whether a module's report strips the package prefix that all of its files
+share. Decision, from the reports above: DECISION, and why in one sentence.
 
 ## What is left for stage 2
 
@@ -4837,4 +4909,14 @@ Report to the user: the three numbers, the cycles with their verdicts, and that 
 - Inheritance, receivers typed by what they are initialized from, `tangle` and `shallow-module` fixtures: stages 2 and 3.
 - `README.md` and `docs/languages.md`: stage 4, with the pull request to the port.
 - Any file of the yardstick in the repository: never.
+
+## What stage 1 already reports, for the next plan
+
+Stage 1 resolves type names, bare names, `this.member`, and `Type.member` chains, so the lints run on more than cycles:
+
+- `tangle` is reported, on types that name each other in a circle: the source-set test of Task 1.10 expects one.
+- `shallow-module` can be reported, on a package whose resolved functions are used from outside; none of the fixtures shows one, and the yardstick shows S (in the stage 1 report).
+- `field-leak` cannot be reported: no field that is not a constant is declared.
+
+Stage 2's plan starts from this baseline, not from nothing.
 
