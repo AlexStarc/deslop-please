@@ -16,6 +16,9 @@ const BUILTINS: [&str; 16] = [
     "String", "UInt", "ULong", "Unit", "UShort", "UByte",
 ];
 
+/// The words the grammar writes as bare identifiers, which name no item.
+const WORDS: [&str; 4] = ["false", "null", "true", "Unit"];
+
 pub fn read<'a>(text: &'a str, tree: &tree_sitter::Tree, lines: &Lines<'a>) -> Facts {
     let root = tree.root_node();
     let mut walker = Walker {
@@ -113,8 +116,10 @@ impl<'text, 'lines> Walker<'text, 'lines> {
     }
 
     fn use_(&mut self, path: Vec<(String, Range)>, member: bool) {
-        // A parameter or a local variable of a scope around is no use of an item.
+        // A parameter or a local variable of a scope around is no use of an item,
+        // nor is a word that only looks like a name.
         if path.is_empty()
+            || (path.len() == 1 && WORDS.contains(&path[0].0.as_str()))
             || (!member && self.locals.iter().any(|scope| scope.contains(&path[0].0)))
         {
             return;
@@ -650,6 +655,14 @@ mod tests {
             "fun g() {\n    val one = foo().bar\n    val two = super.toString()\n    val three = this@Outer.method()\n    val four = p?.q.c\n}\n",
         );
         assert_eq!(names(&facts), ["foo", "method", "p.q.c"]);
+    }
+
+    #[test]
+    fn the_words_null_true_false_and_unit_name_no_item() {
+        let facts = facts(
+            "fun f(): Unit {\n    val none = null\n    val yes = true\n    val no = false\n    return Unit\n}\n",
+        );
+        assert!(names(&facts).is_empty(), "{:?}", names(&facts));
     }
 
     fn parts(dotted: &str) -> Vec<String> {
