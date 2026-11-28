@@ -986,8 +986,9 @@ fn regex(rest: &str) -> Option<usize> {
     None
 }
 
-/// The length of the number at `rest`. Kotlin and Java write a range `0..n`
-/// with no space: there the number ends at the first `..`, so that `n` is read.
+/// The length of the number at `rest`. Kotlin writes a range `0..n` with no
+/// space. The two languages read numbers by this one path, so there the number
+/// ends at the first `..`, and `n` is read.
 fn number(rest: &str, range: bool) -> usize {
     let length = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))

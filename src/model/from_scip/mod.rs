@@ -3,9 +3,9 @@
 //! model's one package; its modules are its packages and files, as the
 //! language names them: `app.store.table` for `app/store/table.py`,
 //! `store::table` for `src/store/table.ts`, and the package's parts for
-//! Kotlin and Java, `org.example.index`. In Python and TypeScript a leading
-//! `src` is no level, and `__init__.py` and `index.ts` are their directory's
-//! module, as `mod.rs` is.
+//! Kotlin and Java, `org.example.index`. In Python, TypeScript and JavaScript
+//! a leading `src` is no level, and `__init__.py` and `index.ts` are their
+//! directory's module, as `mod.rs` is.
 //!
 //! The items are the classes, interfaces, enums and type aliases (types);
 //! functions, methods and constructors; class attributes and properties
