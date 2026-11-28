@@ -5371,7 +5371,7 @@ git commit -m "Find Gradle modules and their source sets for Kotlin and Java"
 - Modify: `src/main.rs`
 - Modify: `tests/languages.rs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `src/languages/mod.rs`, at the end of `mod tests`:
 
@@ -5380,7 +5380,11 @@ In `src/languages/mod.rs`, at the end of `mod tests`:
     fn a_module_with_kotlin_and_java_is_described_with_both() {
         let root = std::env::temp_dir().join(format!("{TOOL}-jvm-describe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for file in ["build.gradle", "src/main/java/A.java", "src/main/kotlin/B.kt"] {
+        for file in [
+            "build.gradle",
+            "src/main/java/A.java",
+            "src/main/kotlin/B.kt",
+        ] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
@@ -5390,6 +5394,7 @@ In `src/languages/mod.rs`, at the end of `mod tests`:
         std::fs::remove_dir_all(&root).unwrap();
     }
 ```
+
 
 In `tests/languages.rs`, at the end of the file. These do not sit behind `indexers()`: nothing outside the binary is needed.
 
@@ -5421,22 +5426,30 @@ fn a_gradle_modules_kotlin_and_java_files_are_one_project() {
     let run = run(&root, &[]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
-        run.stdout.contains("error[module-cycle]: 2 modules in `queue` use each other in a circle"),
+        run.stdout
+            .contains("error[module-cycle]: 2 modules in `queue` use each other in a circle"),
         "{}",
         run.stdout
     );
-    assert_eq!(keys(&root, &[]), ["module-cycle queue::kinds,queue::socket"]);
+    assert_eq!(
+        keys(&root, &[]),
+        ["module-cycle queue::kinds,queue::socket"]
+    );
     // Either name keeps the module.
-    assert_eq!(keys(&root, &["--language", "java"]), ["module-cycle queue::kinds,queue::socket"]);
+    assert_eq!(
+        keys(&root, &["--language", "java"]),
+        ["module-cycle queue::kinds,queue::socket"]
+    );
 }
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+
+- [x] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- a_gradle_module 2>&1 | tail -30`
 Expected: FAIL: `describe` says `. (kotlin)` for the module, without `java`, and the run on the mixed module fails: until Step 4 a JVM project's `model` goes the way a TypeScript project's does and looks for `scip-typescript`, which ends the run with an error.
 
-- [ ] **Step 3: Build the index once a run**
+- [x] **Step 3: Build the index once a run**
 
 Create `src/languages/jvm.rs`:
 
@@ -5451,7 +5464,7 @@ use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 
 use super::index::cache_root;
-use super::{tree, Project};
+use super::{Project, tree};
 use crate::{Error, TOOL};
 
 /// A file to index: its module's name, its path in the index, and its text.
@@ -5470,7 +5483,11 @@ pub struct JvmBuild {
 impl JvmBuild {
     /// The index of the JVM projects among `projects`, or `None` when there
     /// are none.
-    pub fn new(start: &Path, source_sets: &[String], projects: &[Project]) -> Result<Option<JvmBuild>, Error> {
+    pub fn new(
+        start: &Path,
+        source_sets: &[String],
+        projects: &[Project],
+    ) -> Result<Option<JvmBuild>, Error> {
         let mut files: Vec<File> = Vec::new();
         let mut modules = 0;
         for project in projects.iter().filter(|project| project.language.is_jvm()) {
@@ -5488,7 +5505,11 @@ impl JvmBuild {
         }
         let directory = cache_dir(start, source_sets);
         if let Some((bytes, unparsed)) = cached(&directory, &files) {
-            return Ok(Some(JvmBuild { bytes, files: files.len(), unparsed }));
+            return Ok(Some(JvmBuild {
+                bytes,
+                files: files.len(),
+                unparsed,
+            }));
         }
         eprintln!(
             "{TOOL}: indexing {} Kotlin and Java files of {} Gradle module{}",
@@ -5498,12 +5519,19 @@ impl JvmBuild {
         );
         let sources: Vec<tree::Source<'_>> = files
             .iter()
-            .map(|(module, path, text)| tree::Source { module: module.as_str(), path, text })
+            .map(|(module, path, text)| tree::Source {
+                module: module.as_str(),
+                path,
+                text,
+            })
             .collect();
         let indexed = tree::index(&sources);
         let _ = std::fs::create_dir_all(&directory);
         write(&directory.join("index.scip"), &indexed.bytes)?;
-        write(&directory.join("index.stamp"), stored(&files, &indexed.unparsed).as_bytes())?;
+        write(
+            &directory.join("index.stamp"),
+            stored(&files, &indexed.unparsed).as_bytes(),
+        )?;
         Ok(Some(JvmBuild {
             bytes: indexed.bytes,
             files: indexed.files,
@@ -5527,7 +5555,10 @@ impl JvmBuild {
             self.files
         );
         for (path, errors) in &self.unparsed {
-            eprintln!("  {path}: {errors} error node{}", if *errors == 1 { "" } else { "s" });
+            eprintln!(
+                "  {path}: {errors} error node{}",
+                if *errors == 1 { "" } else { "s" }
+            );
         }
     }
 }
@@ -5538,7 +5569,9 @@ fn cache_dir(start: &Path, source_sets: &[String]) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     hasher.write(start.to_string_lossy().as_bytes());
     hasher.write(source_sets.join(",").as_bytes());
-    cache_root().join(TOOL).join(format!("{:016x}", hasher.finish()))
+    cache_root()
+        .join(TOOL)
+        .join(format!("{:016x}", hasher.finish()))
 }
 
 /// What the index is built from: the front end's version and every file's
@@ -5585,7 +5618,86 @@ fn cached(directory: &Path, files: &[File]) -> Option<(Vec<u8>, Vec<Unparsed>)> 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     std::fs::write(path, bytes).map_err(|e| Error::new(format!("{}: {e}", path.display())))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty directory of this test's own.
+    fn scratch(name: &str) -> PathBuf {
+        let at = std::env::temp_dir().join(format!("{TOOL}-jvm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        at
+    }
+
+    #[test]
+    fn a_cached_index_is_read_again_only_while_every_file_and_the_front_end_are_the_same() {
+        let cache = scratch("cache");
+        let files: Vec<File> = vec![
+            (
+                "app".to_owned(),
+                "app/src/A.kt".to_owned(),
+                "class A\n".to_owned(),
+            ),
+            // A path with a space in it.
+            (
+                "app".to_owned(),
+                "app/src/My File.java".to_owned(),
+                "class B {}\n".to_owned(),
+            ),
+        ];
+        let unparsed: Vec<Unparsed> = vec![("app/src/My File.java".to_owned(), 2)];
+        write(&cache.join("index.scip"), b"index").unwrap();
+        write(
+            &cache.join("index.stamp"),
+            stored(&files, &unparsed).as_bytes(),
+        )
+        .unwrap();
+        // The same files in another order: the stamp does not depend on it. What did not parse is read back.
+        let mut reordered = files.clone();
+        reordered.swap(0, 1);
+        assert_eq!(
+            cached(&cache, &reordered),
+            Some((b"index".to_vec(), unparsed.clone()))
+        );
+        // A file changed, one more, or two files' texts swapped: nothing is read again.
+        let mut changed = files.clone();
+        changed[0].2 = "class A2\n".to_owned();
+        assert_eq!(cached(&cache, &changed), None);
+        let mut other = files.clone();
+        other.push((
+            "app".to_owned(),
+            "app/src/C.kt".to_owned(),
+            "class C\n".to_owned(),
+        ));
+        assert_eq!(cached(&cache, &other), None);
+        let mut swapped = files.clone();
+        let (first, rest) = swapped.split_at_mut(1);
+        std::mem::swap(&mut first[0].2, &mut rest[0].2);
+        assert_eq!(cached(&cache, &swapped), None);
+        // A line of the stamp that is not `count path`, or that has no space, makes the whole of it no stamp.
+        write(
+            &cache.join("index.stamp"),
+            format!("{}errors 1\nx app/src/B.java\n", stamp(&files)).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(cached(&cache, &files), None);
+        write(
+            &cache.join("index.stamp"),
+            format!("{}errors 1\n2\n", stamp(&files)).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(cached(&cache, &files), None);
+        // A directory with no stamp in it: nothing is read again.
+        let empty = scratch("empty");
+        assert_eq!(cached(&empty, &files), None);
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(&empty).unwrap();
+    }
+}
 ```
+
 
 In `src/languages/index.rs`, the cache is shared: `fn cache_root()` becomes `pub(super) fn cache_root()`.
 
@@ -5598,7 +5710,7 @@ In `src/languages/mod.rs`: `mod jvm;` with the other modules, `pub use jvm::JvmB
 //! Kotlin and Java Gradle modules through the front end of `tree`.
 ```
 
-- [ ] **Step 4: Give a JVM project its model**
+- [x] **Step 4: Give a JVM project its model**
 
 In `src/languages/mod.rs`, `describe` names both languages of a module:
 
@@ -5686,10 +5798,12 @@ and before `return Ok(true);` in the `--update-allow` branch, and again after th
     }
 ```
 
-- [ ] **Step 5: Run the tests and commit**
+- [x] **Step 5: Run the tests and commit**
 
 Run: `cargo test --release -- a_gradle_module a_module_with 2>&1 | tail -40`
 Expected: PASS. On the mixed module: `error[module-cycle]: 2 modules in `queue` use each other in a circle`.
+
+The cache's stamp and its reading have a unit test, checked by mutation: the same files in another order are read again, a changed file, one more file, two files' texts swapped, a line that is not `count path` and a line with no space are not. What no test can hold is that the front end's version is part of the stamp, since the code takes no version as input. The binary was run by hand on a small tree of two modules: cold it prints that it indexes, warm it reads the cache, one changed file indexes again, `--source-set` adds a source set and one that no module has is an error, and a start inside a module names it by its directory.
 
 ```bash
 cargo fmt
