@@ -7,6 +7,7 @@
 mod java;
 mod kotlin;
 mod scip;
+mod table;
 
 /// Raised whenever the resolver or a grammar changes, so that a changed
 /// front end never reads an old index.
