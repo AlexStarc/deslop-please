@@ -1061,6 +1061,10 @@ mod tests {
         assert_eq!(path(Syntax::Script, "src/store/table.ts"), "store::table");
         assert_eq!(path(Syntax::Script, "src/store/index.tsx"), "store");
         assert_eq!(path(Syntax::Script, "lib/queue.test.js"), "lib::queue.test");
+        // A Kotlin or Java file's path names no module: its package does.
+        for syntax in [Syntax::Kotlin, Syntax::Java] {
+            assert!(file_module_path(syntax, "src/main/java/a/T.kt").is_empty());
+        }
         let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
         let python = symbol("scip-python python api 0 `app.models`/Row#name.");
         assert_eq!(
@@ -1122,6 +1126,12 @@ mod tests {
         let loose = symbol("deslop-jvm java app 0 File#");
         assert_eq!(
             module_path(Syntax::Java, &loose).unwrap(),
+            Vec::<String>::new()
+        );
+        // A package named by nothing is the root too.
+        let unnamed = symbol("deslop-jvm kotlin app 0 ``/File#");
+        assert_eq!(
+            module_path(Syntax::Kotlin, &unnamed).unwrap(),
             Vec::<String>::new()
         );
         assert_eq!(Syntax::of("kotlin"), Some(Syntax::Kotlin));
