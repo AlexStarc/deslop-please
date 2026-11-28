@@ -56,7 +56,7 @@ impl JvmBuild {
             }));
         }
         eprintln!(
-            "{TOOL}: indexing {} Kotlin and Java files of {} Gradle module{}",
+            "{TOOL}: indexing {} Kotlin and Java files of {} module{}",
             files.len(),
             modules,
             if modules == 1 { "" } else { "s" }
