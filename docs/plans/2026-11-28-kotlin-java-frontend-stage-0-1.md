@@ -18,7 +18,7 @@
 
 **Toolchain.** Rust 1.100 from Homebrew (`cargo`, `rustc`, `rustfmt`, `clippy` on PATH), Apple clang (the grammars compile C). CI pins Rust 1.99.0, so use nothing released after 1.99.
 
-**Checked already, in part.** On 2026-11-28 most of the code in this plan was assembled from these pages in a scratch copy of the fork, which is deleted and is not a starting point. What was assembled compiled and its tests passed, clippy with `-D warnings` was silent, and a read-only run on the yardstick took 1.1 seconds cold. The spike was assembled and tested after a first review of this plan; the branches that review corrected were not assembled again. The code below was transcribed by hand, so a slip in it is possible: when a step fails, the plan's code is the first suspect, and the tests in the plan are what says what is right. `cargo fmt` reflows some of it; that is expected.
+**Checked already, in part.** On 2026-11-28 most of the code in this plan was assembled from these pages in a scratch copy of the fork, which is deleted and is not a starting point. What was assembled compiled and its tests passed, clippy with `-D warnings` was silent, and a read-only run on the yardstick took 1.1 seconds cold. The spike was assembled and tested after a first review of this plan; the branches that review corrected were not assembled again. The spike has since been run on the yardstick (`docs/measurements/2026-11-28-stage-0.md`). Its first run found no file, because it took the root for one module: it now reads the modules below the root, ends with an error when it finds nothing, and lists the nodes that did not parse. Its five tests pass. The code below was transcribed by hand, so a slip in it is possible: when a step fails, the plan's code is the first suspect, and the tests in the plan are what says what is right. `cargo fmt` reflows some of it; that is expected.
 
 **`rust-analyzer` is not installed on this machine.** `tests/end_to_end.rs`, the Rust fixtures, and the tool run on its own Rust code fail before this plan's first change and after its last, with `rust-analyzer is not on PATH`. CI has it. Judge the suite by everything else, and do not install it for this plan.
 
@@ -155,6 +155,11 @@ mod tests {
         );
         assert_eq!(file.package, "net.socket");
         assert!(file.errors > 0, "{}", file.errors);
+        // What did not parse is named by kinds, and only by kinds.
+        let mut nodes = Vec::new();
+        unparsed(file.tree.as_ref().expect("a tree").root_node(), "<tree>", &mut nodes);
+        assert_eq!(nodes.len(), file.errors);
+        assert_eq!(nodes, ["line 7: ERROR in field_declaration, holding [=]"]);
         assert_eq!(
             file.imports,
             [
@@ -164,6 +169,17 @@ mod tests {
             ]
         );
         assert_eq!(file.types, ["Socket"]);
+    }
+
+    #[test]
+    fn a_call_to_a_function_called_open_at_the_start_of_a_statement_does_not_parse() {
+        // `open` is a soft keyword: the grammar reads it as a class modifier there.
+        let broken = read(true, "class Owner {\n    fun open(id: Int) {\n        open(id, named = false)\n    }\n}\n");
+        assert!(broken.errors > 0, "{}", broken.errors);
+        // The same code, the callee named otherwise: it parses, and the class is declared.
+        let control = read(true, "class Owner {\n    fun open(id: Int) {\n        openIt(id, named = false)\n    }\n}\n");
+        assert_eq!(control.errors, 0);
+        assert_eq!(control.types, ["Owner"]);
     }
 
     #[test]
@@ -187,6 +203,33 @@ mod tests {
             [vec!["net.kinds".to_owned(), "net.socket".to_owned()]]
         );
     }
+
+    #[test]
+    fn files_are_found_in_the_modules_below_the_root_and_in_the_root_itself() {
+        let root = std::env::temp_dir().join(format!("deslop-spike-{}", std::process::id()));
+        for (relative, text) in [
+            ("mod/src/main/java/a/A.java", "class A {}"),
+            ("mod/src/main/kotlin/b/B.kt", "class B"),
+            ("mod/src/main/kotlin/b/notes.txt", ""),
+            ("mod/src/test/java/a/ATest.java", "class ATest {}"),
+            ("mod/src/demo/kotlin/b/Demo.kt", "class Demo"),
+            ("mod/build/src/main/java/a/Built.java", "class Built {}"),
+            (".git/src/main/java/a/Hidden.java", "class Hidden {}"),
+            ("src/main/kotlin/c/Top.kt", "class Top"),
+        ] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().expect("a directory")).expect("the directory is made");
+            std::fs::write(path, text).expect("the file is written");
+        }
+        let mut paths = Vec::new();
+        collect(&root, &root, "main", &mut paths);
+        let found: Vec<String> = paths
+            .iter()
+            .map(|path| path.strip_prefix(&root).expect("below the root").to_string_lossy().into_owned())
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, ["mod/src/main/java/a/A.java", "mod/src/main/kotlin/b/B.kt", "src/main/kotlin/c/Top.kt"]);
+    }
 }
 ```
 
@@ -200,7 +243,7 @@ Expected: FAIL, `cannot find type `File``, and the same for `read_file`, `Graph`
 Replace `fn main() {}` with everything up to the test module:
 
 ```rust
-//! The stage 0 spike: how many of a module's Kotlin and Java files parse
+//! The stage 0 spike: how many of a code base's Kotlin and Java files parse
 //! with tree-sitter, how fast, and which package cycles imports and uses
 //! make. Thrown away after its numbers are written down.
 
@@ -228,7 +271,7 @@ struct File {
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.len() != 2 {
-        eprintln!("usage: deslop-spike <module-root> <source-set>");
+        eprintln!("usage: deslop-spike <root> <source-set>");
         std::process::exit(2);
     }
     let root = PathBuf::from(&arguments[0]);
@@ -236,6 +279,15 @@ fn main() {
     let mut paths = Vec::new();
     collect(&root, &root, &arguments[1], &mut paths);
     let finding = started.elapsed();
+    if paths.is_empty() {
+        // No file is no answer: say so, rather than print that nothing failed to parse.
+        eprintln!(
+            "deslop-spike: no Kotlin or Java file of source set `{}` below {}",
+            arguments[1],
+            root.display()
+        );
+        std::process::exit(2);
+    }
 
     let parsing = Instant::now();
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
@@ -267,6 +319,13 @@ fn main() {
     for (path, file) in paths.iter().zip(&files) {
         if file.errors > 0 {
             println!("  {} errors: {}", path.strip_prefix(&root).unwrap_or(path).display(), file.errors);
+            if let Some(tree) = &file.tree {
+                let mut nodes = Vec::new();
+                unparsed(tree.root_node(), "<tree>", &mut nodes);
+                for node in &nodes {
+                    println!("    {node}");
+                }
+            }
         }
     }
 
@@ -291,7 +350,8 @@ fn main() {
     }
 }
 
-/// Every Kotlin and Java file of `source_set` below `directory`, outside `build`.
+/// Every Kotlin and Java file of `source_set` below `directory`, outside `build`:
+/// in the modules below `root` or in `root` itself, in their `java` or `kotlin` directory.
 fn collect(root: &Path, directory: &Path, source_set: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
@@ -307,9 +367,11 @@ fn collect(root: &Path, directory: &Path, source_set: &str, out: &mut Vec<PathBu
             }
         } else if let Ok(relative) = path.strip_prefix(root) {
             let relative = relative.to_string_lossy().replace('\\', "/");
+            let parts: Vec<&str> = relative.split('/').collect();
+            // The root may hold modules (`module/src/main/kotlin/..`) or be one (`src/main/kotlin/..`).
             let in_source_set = ["java", "kotlin"]
                 .iter()
-                .any(|sources| relative.starts_with(&format!("src/{source_set}/{sources}/")));
+                .any(|sources| parts.windows(3).any(|window| *window == ["src", source_set, sources]));
             if in_source_set && (relative.ends_with(".kt") || relative.ends_with(".java")) {
                 out.push(path);
             }
@@ -431,6 +493,24 @@ fn errors(node: Node) -> usize {
         count += errors(child);
     }
     count
+}
+
+/// Each node that did not parse, outermost first: its line, its kind, its
+/// parent's kind and the kinds of what it holds. Kinds, never the code.
+fn unparsed(node: Node, parent: &str, out: &mut Vec<String>) {
+    if node.is_error() || node.is_missing() {
+        let children: Vec<&str> = node.children(&mut node.walk()).map(|child| child.kind()).collect();
+        out.push(format!(
+            "line {}: {} in {}, holding [{}]",
+            node.start_position().row + 1,
+            node.kind(),
+            parent,
+            children.join(" ")
+        ));
+    }
+    for child in node.children(&mut node.walk()) {
+        unparsed(child, node.kind(), out);
+    }
 }
 
 /// The names a file writes outside its `package` and `import` lines.
@@ -580,7 +660,7 @@ An edge's evidence reads `src/x:2: import net.socket.LIMIT`: the file, the line 
 - [ ] **Step 6: Run the tests**
 
 Run: `cd /Users/a-starch/work/project/oss/deslop-spike && cargo test 2>&1 | tail -30`
-Expected: `3 passed`. The first build compiles two C grammars, which takes a minute.
+Expected: `5 passed`. The first build compiles two C grammars, which takes a minute.
 
 - [ ] **Step 7: Fix what the tests show about node shapes**
 
@@ -601,7 +681,7 @@ The path names HAL, so `hal-guard` stops this call until it has printed its seve
 cd /Users/a-starch/work/project/oss/deslop-spike && cargo run --release -- "$YARDSTICK" main > stage-0.txt 2>&1; cat stage-0.txt
 ```
 
-Expected: a first line `files: 193 (kotlin N, java M)`, then the error count, the timings, the graph's size and the cycles with an evidence line per edge.
+Expected: a first line `files: 193 (kotlin N, java M)`, then the error count and each file with error nodes, a line per node that did not parse (its line, its kind, its parent's kind and what it holds, by kinds only), the timings, the graph's size and the cycles with an evidence line per edge. The root holds the modules, one directory each. A root or a source set that matches nothing makes the spike say `no Kotlin or Java file of source set` and exit with 2: an empty run must not read as a clean one.
 
 - [ ] **Step 2: Check the two numbers that decide**
 
@@ -671,7 +751,7 @@ Cycles found: C. Checked by hand: all.
 Go on, or stop: GO or NO-GO, with the reason in one sentence.
 ```
 
-Fill every placeholder from `stage-0.txt` and from the check. For the syntax that does not parse, write the node kinds from the tree, not the code.
+Fill every placeholder from `stage-0.txt` and from the check. For the syntax that does not parse, copy the node kinds from the lines `stage-0.txt` prints under the file, never the code.
 
 - [ ] **Step 3: Commit the report**
 
