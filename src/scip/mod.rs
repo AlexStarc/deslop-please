@@ -20,6 +20,8 @@ pub struct Document<'a> {
     /// Relative to the indexed workspace's root, `/`-separated on every
     /// platform: see [`with_slashes`].
     pub path: Cow<'a, str>,
+    /// What the index says the file is written in, when it says.
+    pub language: Option<&'a str>,
     pub occurrences: Vec<Occurrence<'a>>,
     /// What the document says about each symbol it defines.
     pub symbols: Vec<SymbolInformation<'a>>,
@@ -65,6 +67,7 @@ const INDEX_DOCUMENTS: u32 = 2;
 const DOCUMENT_RELATIVE_PATH: u32 = 1;
 const DOCUMENT_OCCURRENCES: u32 = 2;
 const DOCUMENT_SYMBOLS: u32 = 3;
+const DOCUMENT_LANGUAGE: u32 = 4;
 const DOCUMENT_TEXT: u32 = 5;
 const SYMBOL_INFORMATION_SYMBOL: u32 = 1;
 const SYMBOL_INFORMATION_KIND: u32 = 5;
@@ -87,11 +90,13 @@ pub fn read(bytes: &[u8]) -> Result<Index<'_>, Malformed> {
 
 fn document(bytes: &[u8]) -> Result<Document<'_>, Malformed> {
     let mut path = "";
+    let mut language = None;
     let mut occurrences = Vec::new();
     let mut symbols = Vec::new();
     for field in Fields::new(bytes) {
         match field? {
             (DOCUMENT_RELATIVE_PATH, value) => path = protobuf::string(value)?,
+            (DOCUMENT_LANGUAGE, value) => language = Some(protobuf::string(value)?),
             (DOCUMENT_OCCURRENCES, value) => occurrences.push(occurrence(protobuf::bytes(value)?)?),
             (DOCUMENT_SYMBOLS, value) => {
                 symbols.push(symbol_information(protobuf::bytes(value)?)?);
@@ -101,6 +106,7 @@ fn document(bytes: &[u8]) -> Result<Document<'_>, Malformed> {
     }
     Ok(Document {
         path: with_slashes(path, std::path::MAIN_SEPARATOR),
+        language,
         occurrences,
         symbols,
     })
@@ -198,5 +204,18 @@ mod tests {
             with_slashes("src/lib.rs", '\\'),
             Cow::Borrowed("src/lib.rs")
         ));
+    }
+
+    #[test]
+    fn a_documents_language_is_read() {
+        // An index with one document: relative_path "a.kt" (field 1), language "kotlin" (field 4).
+        let bytes = [
+            0x12, 14, 0x0A, 4, b'a', b'.', b'k', b't', 0x22, 6, b'k', b'o', b't', b'l', b'i', b'n',
+        ];
+        let index = read(&bytes).unwrap();
+        assert_eq!(index.documents.len(), 1);
+        assert_eq!(index.documents[0].path, "a.kt");
+        assert_eq!(index.documents[0].language, Some("kotlin"));
+        assert!(index.documents[0].occurrences.is_empty());
     }
 }

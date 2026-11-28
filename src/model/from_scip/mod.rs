@@ -82,6 +82,8 @@ pub fn build(
         .map(|document| builder.add_module(document))
         .collect();
     for (document, module) in documents.into_iter().zip(modules) {
+        // A document the index names a language of reads its own syntax.
+        let syntax = document.language.and_then(Syntax::of).unwrap_or(syntax);
         let text = Text::new(read(&document.path)?, syntax);
         builder.add_document(document, module, text, prefix);
     }
