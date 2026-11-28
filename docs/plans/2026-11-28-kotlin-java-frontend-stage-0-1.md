@@ -4270,7 +4270,7 @@ git commit -m "Resolve the names Kotlin and Java code write against the build's 
 **Files:**
 - Modify: `src/languages/tree/mod.rs`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `mod tests` in `src/languages/tree/mod.rs`:
 
@@ -4297,7 +4297,10 @@ In `mod tests` in `src/languages/tree/mod.rs`:
         let socket = &read.documents[1];
         assert_eq!(socket.language, Some("kotlin"));
         // The package comes first, and it is a definition.
-        assert_eq!(socket.occurrences[0].symbol, "deslop-jvm kotlin netlib 0 `netlib.net.socket`/");
+        assert_eq!(
+            socket.occurrences[0].symbol,
+            "deslop-jvm kotlin netlib 0 `netlib.net.socket`/"
+        );
         assert!(socket.occurrences[0].definition);
         let references: Vec<&str> = socket
             .occurrences
@@ -4321,19 +4324,201 @@ In `mod tests` in `src/languages/tree/mod.rs`:
         assert_eq!(
             kinds,
             [
-                ("deslop-jvm kotlin netlib 0 `netlib.net.socket`/BACKLOG_MOST.", 8),
-                ("deslop-jvm kotlin netlib 0 `netlib.net.socket`/`listen`().", 17),
+                (
+                    "deslop-jvm kotlin netlib 0 `netlib.net.socket`/BACKLOG_MOST.",
+                    8
+                ),
+                (
+                    "deslop-jvm kotlin netlib 0 `netlib.net.socket`/`listen`().",
+                    17
+                ),
+            ]
+        );
+        // After the package: every definition and every use where it is written, a use that
+        // comes before what it names included. `(is a definition, where its name starts, what it names)`.
+        let written: Vec<(bool, (u32, u32), &str)> = socket
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let range = occurrence.range;
+                let names = occurrence.symbol.rsplit('/').next().unwrap_or_default();
+                (
+                    occurrence.definition,
+                    (range.start.line, range.start.column),
+                    names,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (true, (0, 8), ""),
+                (true, (4, 10), "BACKLOG_MOST."),
+                (true, (6, 4), "`listen`()."),
+                (false, (6, 26), "Stream#"),
+                (false, (6, 36), "Stream#"),
+                (false, (6, 43), "Stream#Companion#`open`()."),
+            ]
+        );
+        // A definition says what encloses it: `listen` is the whole of its line.
+        let listen = &socket.occurrences[2];
+        assert_eq!(
+            listen.enclosing.map(|whole| (
+                whole.start.line,
+                whole.start.column,
+                whole.end.line,
+                whole.end.column
+            )),
+            Some((6, 0, 6, 56))
+        );
+    }
+
+    #[test]
+    fn a_java_file_an_unparsed_file_and_a_file_with_no_package_are_indexed_as_they_are() {
+        let sources = [
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/java/netlib/net/App.java",
+                text: "package netlib.net;\n\nimport netlib.net.util.Tool;\n\nclass App {\n    Tool make() { return new Tool(); }\n    static final int MOST = 16;\n}\n",
+            },
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/java/netlib/net/util/Tool.java",
+                text: "package netlib.net.util;\n\nclass Tool {\n    int size = ;\n}\n",
+            },
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/kotlin/Loose.kt",
+                text: "class Loose\n",
+            },
+            // A use written above the `package` line: a file's annotation.
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/kotlin/netlib/net/Annotated.kt",
+                text: "@file:JvmName(\"Sockets\")\n\npackage netlib.net\n\nclass Annotated\n\nannotation class JvmName\n",
+            },
+        ];
+        let indexed = index(&sources);
+        assert_eq!(indexed.files, 4);
+        // What did not parse is named, with how many nodes of it did not.
+        assert_eq!(indexed.unparsed.len(), 1, "{:?}", indexed.unparsed);
+        assert_eq!(
+            indexed.unparsed[0].0,
+            "netlib/src/main/java/netlib/net/util/Tool.java"
+        );
+        assert!(indexed.unparsed[0].1 >= 1, "{}", indexed.unparsed[0].1);
+        let read = crate::scip::read(&indexed.bytes).unwrap();
+        // The language is read from each file's name, and the documents keep the order of their files.
+        let languages: Vec<&str> = read
+            .documents
+            .iter()
+            .filter_map(|document| document.language)
+            .collect();
+        assert_eq!(languages, ["java", "java", "kotlin", "kotlin"]);
+        let app = &read.documents[0];
+        // Where each occurrence is written, in the file's order: a use of `Tool` comes before the
+        // constant it is written under.
+        let written: Vec<(bool, (u32, u32), &str)> = app
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let range = occurrence.range;
+                let names = occurrence.symbol.rsplit('/').next().unwrap_or_default();
+                (
+                    occurrence.definition,
+                    (range.start.line, range.start.column),
+                    names,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (true, (0, 8), ""),
+                (true, (4, 6), "App#"),
+                (false, (5, 4), "Tool#"),
+                (true, (5, 9), "App#`make`()."),
+                (false, (5, 29), "Tool#"),
+                (true, (6, 21), "App#MOST."),
+            ]
+        );
+        assert_eq!(
+            app.occurrences[4].symbol,
+            "deslop-jvm java netlib 0 `netlib.net.util`/Tool#"
+        );
+        // The definition of `App`: its name, and the whole class as what encloses it.
+        let class = &app.occurrences[1];
+        assert!(class.definition);
+        let (range, whole) = (class.range, class.enclosing.unwrap());
+        assert_eq!(
+            (
+                range.start.line,
+                range.start.column,
+                range.end.line,
+                range.end.column
+            ),
+            (4, 6, 4, 9)
+        );
+        assert_eq!(
+            (
+                whole.start.line,
+                whole.start.column,
+                whole.end.line,
+                whole.end.column
+            ),
+            (4, 0, 7, 1)
+        );
+        // A file with no `package` line: its package is named by nothing, at the file's start.
+        let loose = &read.documents[2];
+        assert_eq!(
+            loose.occurrences[0].symbol,
+            "deslop-jvm kotlin netlib 0 ``/"
+        );
+        let range = loose.occurrences[0].range;
+        assert_eq!(
+            (
+                range.start.line,
+                range.start.column,
+                range.end.line,
+                range.end.column
+            ),
+            (0, 0, 0, 0)
+        );
+        // The package's definition comes first even where a use is written above the `package` line.
+        let annotated = &read.documents[3];
+        let written: Vec<(bool, (u32, u32), &str)> = annotated
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let range = occurrence.range;
+                let names = occurrence.symbol.rsplit('/').next().unwrap_or_default();
+                (
+                    occurrence.definition,
+                    (range.start.line, range.start.column),
+                    names,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (true, (2, 8), ""),
+                (false, (0, 6), "JvmName#"),
+                (true, (4, 6), "Annotated#"),
+                (true, (6, 17), "JvmName#"),
             ]
         );
     }
+}
 ```
 
-- [ ] **Step 2: Run it to see it fail**
+
+- [x] **Step 2: Run it to see it fail**
 
 Run: `cargo test --release -- tree::tests 2>&1 | tail -15`
 Expected: FAIL, `error[E0412]: cannot find type `Source` in this scope`.
 
-- [ ] **Step 3: Write the entry point**
+- [x] **Step 3: Write the entry point**
 
 Under `mod scip;` in `src/languages/tree/mod.rs`:
 
@@ -4399,30 +4584,35 @@ fn document(source: &Source<'_>, facts: &Facts, table: &Table) -> scip::Document
         .iter()
         .map(|declaration| {
             (
-                table.declared(language, source.module, package, &declaration.path, declaration.kind),
+                table.declared(
+                    language,
+                    source.module,
+                    package,
+                    &declaration.path,
+                    declaration.kind,
+                ),
                 declaration.kind.number(),
             )
         })
         .collect();
     // The model reads a document's module from its first definition.
     let mut occurrences = vec![scip::Occurrence {
-        range: facts.package.as_ref().map_or([0, 0, 0, 0], |(_, range)| *range),
+        range: facts
+            .package
+            .as_ref()
+            .map_or([0, 0, 0, 0], |(_, range)| *range),
         symbol: format!("deslop-jvm {language} {} 0 `{package}`/", source.module),
         definition: true,
         enclosing: None,
     }];
-    occurrences.extend(
-        facts
-            .declarations
-            .iter()
-            .zip(&symbols)
-            .map(|(declaration, (symbol, _))| scip::Occurrence {
-                range: declaration.name,
-                symbol: symbol.clone(),
-                definition: true,
-                enclosing: Some(declaration.whole),
-            }),
-    );
+    occurrences.extend(facts.declarations.iter().zip(&symbols).map(
+        |(declaration, (symbol, _))| scip::Occurrence {
+            range: declaration.name,
+            symbol: symbol.clone(),
+            definition: true,
+            enclosing: Some(declaration.whole),
+        },
+    ));
     let scope = table::Scope {
         module: source.module,
         package,
@@ -4477,7 +4667,10 @@ fn read_all<'a>(sources: &[Source<'a>]) -> Vec<(Facts, Lines<'a>)> {
             });
         }
     });
-    reads.into_iter().map(|read| read.expect("every file was read")).collect()
+    reads
+        .into_iter()
+        .map(|read| read.expect("every file was read"))
+        .collect()
 }
 
 fn read<'a>(
@@ -4508,17 +4701,21 @@ fn read<'a>(
     };
     (facts, lines)
 }
+
 ```
 
-- [ ] **Step 4: Run the tests**
+
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --release -- tree:: 2>&1 | tail -30`
-Expected: PASS, fourteen tests.
+Expected: PASS, twenty-five tests.
 
-- [ ] **Step 5: Read what clippy says of the new code, then commit**
+The index's tests were checked by mutation as the others. Two things they hold that the first draft did not: after the package's definition, every occurrence stands where it is written, a use that is written above what it names included; and the package's definition is the first occurrence even where a use is written above the `package` line, as a file's annotation is, because the model reads a document's module from its first definition.
+
+- [x] **Step 5: Read what clippy says of the new code, then commit**
 
 Run: `cargo clippy --release --all-targets --locked 2>&1 | grep -A12 -E '^error|^warning' | grep -B2 -A10 'languages/tree' | head -80`
-Expected: nothing for `src/languages/tree` but the one warning that `FRONT_END_VERSION` is never used, which Task 1.9 removes. Take every other suggestion: clippy reads the code as a compiler would, which a transcript does not. `-D warnings` comes in Task 1.11, when everything is used.
+Expected: no suggestion for `src/languages/tree`, only warnings that its items are never used. They end when Task 1.9 calls the front end. Take every other suggestion: clippy reads the code as a compiler would, which a transcript does not. `-D warnings` comes in Task 1.11, when everything is used.
 
 ```bash
 cargo fmt
