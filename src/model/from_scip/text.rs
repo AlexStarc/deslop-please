@@ -905,7 +905,8 @@ fn block_comment(rest: &str, nested: bool) -> usize {
 }
 
 /// The length of the string at `rest`, its quote at `quote`: triple-quoted
-/// in Python, or ending at its line's end if it is never closed.
+/// where the language writes strings of three quotes, or ending at its line's
+/// end if it is never closed.
 fn quoted(rest: &str, quote: usize, triple: bool) -> usize {
     let bytes = rest.as_bytes();
     let mark = bytes[quote];
