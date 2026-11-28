@@ -1537,7 +1537,7 @@ Expected: the first build compiles two grammars in C; every test passes, the exi
 - Modify: `src/scip/mod.rs`
 - Modify: `src/model/from_scip/mod.rs`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `mod tests` in `src/scip/mod.rs`:
 
@@ -1556,12 +1556,12 @@ In `mod tests` in `src/scip/mod.rs`:
     }
 ```
 
-- [ ] **Step 2: Run it to see it fail**
+- [x] **Step 2: Run it to see it fail**
 
 Run: `cargo test --release -- scip:: 2>&1 | tail -15`
 Expected: FAIL, `error[E0609]: no field `language` on type `Document``.
 
-- [ ] **Step 3: Read the field**
+- [x] **Step 3: Read the field**
 
 In `src/scip/mod.rs`:
 
@@ -1601,7 +1601,7 @@ Now that a document says what it is written in, `build` in `src/model/from_scip/
     }
 ```
 
-- [ ] **Step 4: Run the tests and commit**
+- [x] **Step 4: Run the tests and commit**
 
 Run: `cargo test --release --no-fail-fast 2>&1 | tail -12`
 Expected: PASS, except `tests/end_to_end.rs` for want of `rust-analyzer`. Clippy with `-D warnings` is silent again.
@@ -5365,6 +5365,7 @@ Known limits of the text reader, which stage 1's result does not depend on. Late
 - A Kotlin raw string that ends in a backslash before its closing quotes, and an `import` continued on its next line, are read wrong. Both are rare.
 - Three `unreachable!` arms are kept right by the guard above them, in `file_module_path`, `is_test_file` and `is_test_module`.
 - `mark_methods`'s arm for the two languages has no unit test of its own: no test of this plan builds a model from a hand-made index.
+- The line of `build` that lets a document choose its own syntax (Task 1.2) changes nothing yet: every arm of the text reader groups Kotlin with Java, so no test can see the line removed. The spec asks for it, and it first shows when an arm tells the two languages apart, in stage 3 with Java field types; the test for it belongs there.
 - Test code is what the `test`, `androidTest` and `test*` source sets hold, as the spec says. A source set such as `commonTest` or `jvmTest` is read as production code unless the spec's rule is widened.
 
 ## What stage 1 already reports, for the next plan
