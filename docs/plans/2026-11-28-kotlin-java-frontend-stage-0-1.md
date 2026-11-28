@@ -1619,7 +1619,7 @@ git commit -m "Read the language a SCIP document says it is written in"
 - Create: `src/languages/tree/scip.rs`
 - Modify: `src/languages/mod.rs`
 
-- [ ] **Step 1: Create the module with the failing test**
+- [x] **Step 1: Create the module with the failing test**
 
 Create `src/languages/tree/mod.rs`:
 
@@ -1665,7 +1665,7 @@ mod tests {
                     enclosing: Some([2, 0, 4, 1]),
                 },
                 Occurrence {
-                    range: [4, 10, 4, 16],
+                    range: [300, 260, 300, 272],
                     symbol: "deslop-jvm kotlin net 0 `net`/Stream#".to_owned(),
                     definition: false,
                     enclosing: None,
@@ -1690,6 +1690,12 @@ mod tests {
         assert_eq!((second.range.start.line, second.range.end.column), (2, 12));
         assert_eq!(second.enclosing.map(|whole| (whole.start.line, whole.end.line)), Some((2, 4)));
         assert!(!document.occurrences[2].definition);
+        // A line and a column past 255 take more than one byte of varint.
+        let third = document.occurrences[2].range;
+        assert_eq!(
+            (third.start.line, third.start.column, third.end.column),
+            (300, 260, 272)
+        );
         // A symbol defined twice is written once.
         assert_eq!(document.symbols.len(), 1);
         assert_eq!(document.symbols[0].kind, 17);
@@ -1699,12 +1705,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run it to see it fail**
+- [x] **Step 2: Run it to see it fail**
 
 Run: `cargo test --release -- tree::scip 2>&1 | tail -15`
-Expected: FAIL, `error[E0412]: cannot find type `Document` in this scope`.
+Expected: FAIL, `cannot find type `Document``, and the same for `Occurrence` and `index`: the test is written before they are.
 
-- [ ] **Step 3: Write the writer**
+- [x] **Step 3: Write the writer**
 
 Above the test module in `src/languages/tree/scip.rs`:
 
@@ -1813,7 +1819,7 @@ fn integers(out: &mut Vec<u8>, number: u32, values: &[u32; 4]) {
 }
 ```
 
-- [ ] **Step 4: Run the test and commit**
+- [x] **Step 4: Run the test and commit**
 
 Run: `cargo test --release -- tree::scip 2>&1 | tail -15`
 Expected: PASS.
