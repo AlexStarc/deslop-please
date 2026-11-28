@@ -27,12 +27,14 @@
 **Commands.** From the fork's root:
 
 ```bash
-cargo test --release 2>&1 | tail -40          # the tests; add a test name to run one
+cargo test --release --no-fail-fast 2>&1 | tail -40          # the tests; add a test name to run one
 cargo fmt --check                             # CI fails on unformatted code
 cargo clippy --release --all-targets --locked -- -D warnings
 ```
 
 `--locked` needs a `Cargo.lock` that lists every dependency. Task 1.1 commits the `Cargo.lock` that `cargo build` writes, so that `--locked` works from then on.
+
+Always pass `--no-fail-fast`. Without it cargo stops at the first test binary that fails, which on this machine is `tests/end_to_end.rs`, and `tests/languages.rs`, where the Kotlin and Java cases live, never runs. Where a step says that every test passes, `tests/end_to_end.rs` is the exception.
 
 **Conventions of the repository, which every task follows.**
 
@@ -919,16 +921,7 @@ impl Syntax {
 }
 ```
 
-In `build`, the loop over the documents keeps its header and gains one line. A document the index names a language of reads its own syntax:
-
-```rust
-    for (document, module) in documents.into_iter().zip(modules) {
-        // A document the index names a language of reads its own syntax.
-        let syntax = document.language.and_then(Syntax::of).unwrap_or(syntax);
-        let text = Text::new(read(&document.path)?, syntax);
-        builder.add_document(document, module, text, prefix);
-    }
-```
+`build` does not change in this task. The line that lets a document choose its own syntax reads `Document.language`, which Task 1.2 adds to the decoder, so that line is Task 1.2's. Until then `Syntax::of` is unused and `Syntax::Java` is never made.
 
 `module_path` and `file_module_path` get their arms. A file with no `package` line is the module's root:
 
@@ -1168,17 +1161,18 @@ Expected: PASS, with the four new tests among them. If the compiler lists a `mat
 ```bash
 cargo build --release 2>&1 | tail -3
 cargo fmt
-cargo test --release 2>&1 | tail -5
+cargo test --release --no-fail-fast 2>&1 | tail -5
 git add Cargo.toml Cargo.lock src/model
 git commit -m "Read Kotlin and Java text in the model"
 ```
 
-Expected: the first build compiles two grammars in C; every test passes, the existing ones unchanged.
+Expected: the first build compiles two grammars in C; every test passes, the existing ones unchanged, except `tests/end_to_end.rs` for want of `rust-analyzer`. Clippy with `-D warnings` names `Syntax::of` and `Syntax::Java` as unused after this task; Task 1.2 uses both, and from then on it must be silent after every task.
 
 ### Task 1.2: The decoder reads a document's language
 
 **Files:**
 - Modify: `src/scip/mod.rs`
+- Modify: `src/model/from_scip/mod.rs`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1233,14 +1227,25 @@ In `document`: `let mut language = None;` with the other locals, the arm
 
 and `language,` in the `Document` it returns.
 
+Now that a document says what it is written in, `build` in `src/model/from_scip/mod.rs` keeps the header of its loop over the documents and gains one line. A document the index names a language of reads its own syntax:
+
+```rust
+    for (document, module) in documents.into_iter().zip(modules) {
+        // A document the index names a language of reads its own syntax.
+        let syntax = document.language.and_then(Syntax::of).unwrap_or(syntax);
+        let text = Text::new(read(&document.path)?, syntax);
+        builder.add_document(document, module, text, prefix);
+    }
+```
+
 - [ ] **Step 4: Run the tests and commit**
 
-Run: `cargo test --release 2>&1 | tail -5`
-Expected: PASS.
+Run: `cargo test --release --no-fail-fast 2>&1 | tail -12`
+Expected: PASS, except `tests/end_to_end.rs` for want of `rust-analyzer`. Clippy with `-D warnings` is silent again.
 
 ```bash
 cargo fmt
-git add src/scip
+git add src/scip src/model
 git commit -m "Read the language a SCIP document says it is written in"
 ```
 
@@ -1452,7 +1457,7 @@ Expected: PASS.
 
 ```bash
 cargo fmt
-cargo test --release 2>&1 | tail -5
+cargo test --release --no-fail-fast 2>&1 | tail -5
 git add src/languages
 git commit -m "Write SCIP indexes for the Kotlin and Java front end"
 ```
@@ -3398,7 +3403,7 @@ Expected: nothing for `src/languages/tree` but the one warning that `FRONT_END_V
 
 ```bash
 cargo fmt
-cargo test --release 2>&1 | tail -5
+cargo test --release --no-fail-fast 2>&1 | tail -5
 git add src/languages/tree
 git commit -m "Index Kotlin and Java files into SCIP"
 ```
@@ -3979,8 +3984,8 @@ Kotlin and Java are read by this tool itself, with no build.
 
 - [ ] **Step 6: Run the tests and commit**
 
-Run: `cargo test --release 2>&1 | tail -30`
-Expected: PASS. Do not run clippy with `-D warnings` yet: `FRONT_END_VERSION` is unused until Task 1.9.
+Run: `cargo test --release --no-fail-fast 2>&1 | tail -30`
+Expected: PASS, except `tests/end_to_end.rs` for want of `rust-analyzer`. Do not run clippy with `-D warnings` yet: `FRONT_END_VERSION` is unused until Task 1.9.
 
 ```bash
 cargo fmt
@@ -4319,7 +4324,7 @@ Expected: PASS. On the mixed module: `error[module-cycle]: 2 modules in `queue` 
 
 ```bash
 cargo fmt
-cargo test --release 2>&1 | tail -5
+cargo test --release --no-fail-fast 2>&1 | tail -5
 git add src tests
 git commit -m "Build one index for a run's Kotlin and Java files and model each Gradle module from it"
 ```
