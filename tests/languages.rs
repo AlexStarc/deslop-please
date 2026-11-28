@@ -632,3 +632,46 @@ fn a_long_file_and_a_wide_directory_are_reported_in_every_language() {
         );
     }
 }
+
+/// A Gradle module's Kotlin and Java files are one project, whose Java class
+/// a Kotlin file resolves, and the reverse.
+#[test]
+fn a_gradle_modules_kotlin_and_java_files_are_one_project() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("languages")
+        .join("mixed");
+    let _ = std::fs::remove_dir_all(&root);
+    write(&root, "queue/build.gradle.kts", "plugins { java }\n");
+    write(
+        &root,
+        "queue/src/main/kotlin/queue/kinds/Stream.kt",
+        "package queue.kinds\n\nimport queue.socket.SocketLimits.BACKLOG_MOST\n\nclass Stream {\n    companion object {\n        fun open(backlog: Int): Stream? = if (backlog > BACKLOG_MOST) null else Stream(backlog)\n    }\n}\n",
+    );
+    write(
+        &root,
+        "queue/src/main/java/queue/socket/SocketLimits.java",
+        "package queue.socket;\n\npublic interface SocketLimits {\n    int BACKLOG_MOST = 16;\n}\n",
+    );
+    write(
+        &root,
+        "queue/src/main/java/queue/socket/Sockets.java",
+        "package queue.socket;\n\nimport queue.kinds.Stream;\n\npublic final class Sockets {\n    private Sockets() {}\n\n    public static Stream listen(int backlog) {\n        return Stream.open(backlog);\n    }\n}\n",
+    );
+    let run = run(&root, &[]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("error[module-cycle]: 2 modules in `queue` use each other in a circle"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        keys(&root, &[]),
+        ["module-cycle queue::kinds,queue::socket"]
+    );
+    // Either name keeps the module.
+    assert_eq!(
+        keys(&root, &["--language", "java"]),
+        ["module-cycle queue::kinds,queue::socket"]
+    );
+}

@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 use allow::AllowList;
 use configuration::Configuration;
-use languages::Language;
+use languages::{JvmBuild, Language};
 
 pub const TOOL: &str = env!("CARGO_BIN_NAME");
 
@@ -284,13 +284,14 @@ fn run(options: Options) -> Result<bool, Error> {
     let start = std::env::current_dir()
         .map_err(|e| Error::new(format!("cannot read current directory: {e}")))?;
     let projects = languages::detect(&start, options.language, &options.source_sets)?;
+    let jvm = JvmBuild::new(&start, &options.source_sets, &projects)?;
     let mut all = Vec::new();
     let mut scoped = false;
     for project in &projects {
         if projects.len() > 1 {
             eprintln!("{TOOL}: checking {}", project.describe());
         }
-        let model = project.model(&options.configuration)?;
+        let model = project.model(&options.configuration, jvm.as_ref())?;
         let scope = match &options.scope {
             Some(query) => match lint::resolve_node(&model, query) {
                 Some(node) => Some(node),
@@ -310,6 +311,9 @@ fn run(options: Options) -> Result<bool, Error> {
         let allow = AllowList::from_diagnostics(&all);
         allow.write(&path)?;
         eprintln!("{TOOL}: wrote {} entries to {}", all.len(), path.display());
+        if let Some(jvm) = &jvm {
+            jvm.warn();
+        }
         return Ok(true);
     }
 
@@ -333,6 +337,9 @@ fn run(options: Options) -> Result<bool, Error> {
             format::render_json(&reported, fixed_allowed, allow_shown.as_deref())
         ),
         OutputFormat::Sarif => print!("{}", format::render_sarif(&reported)),
+    }
+    if let Some(jvm) = &jvm {
+        jvm.warn();
     }
     Ok(reported.is_empty())
 }
