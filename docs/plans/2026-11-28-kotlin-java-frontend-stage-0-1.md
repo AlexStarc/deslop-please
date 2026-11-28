@@ -39,7 +39,7 @@ cargo clippy --release --all-targets --locked -- -D warnings
 - Commit messages are one plain English sentence, with no trailer: `Design the source-level front end for Kotlin and Java`. The clone's git email is already set to the GitHub noreply address.
 - Run `cargo fmt` before every commit.
 
-**The yardstick** is the directory `"$YARDSTICK"`: seven Gradle modules, 782 source files, 193 in `main`. It is read, never written. Nothing from it is committed: reports hold numbers only.
+**The yardstick** is the directory `"$YARDSTICK"`: seven Gradle modules, 782 source files, 193 in `main`. It is read, never written. Nothing from it is committed: reports hold numbers, and where a file with error nodes is named, its path is shortened with `...` and carries neither the yardstick's name nor its code.
 
 **`hal-guard`.** An OpenCode plugin blocks any tool call whose text names a HAL path, including read-only ones. Each repeat of the identical call prints one of seven chunks of the HAL rules; after the seventh the call runs. Read the chunks. This is expected and costs seven calls the first time a session touches the yardstick.
 
@@ -686,9 +686,9 @@ git push
 
 **Files:** none
 
-- [ ] **Step 1: Apply the rule and stop for the user**
+- [ ] **Step 1: Apply the rule and report to the user**
 
-Stop here and report to the user, whatever the numbers are:
+Report to the user whatever the numbers are. On GO the report is all the pause there is: go on to Task 1.1 without waiting for an answer. On NO-GO stop and wait.
 
 - **GO** when error files are at most 1% and parsing takes under 3 seconds. Say so and go on to Task 1.1.
 - **NO-GO** when error files are above 1%: the grammar does not read this code well enough. Do not start stage 1. Report which syntax failed, from the report's list, and name the alternative to try next: `tree-sitter-kotlin` 0.3.8 (fwcd), or a grammar pinned by the yardstick's Kotlin version.
@@ -3980,7 +3980,7 @@ fn a_gradle_modules_kotlin_and_java_files_are_one_project() {
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- a_gradle_module 2>&1 | tail -30`
-Expected: FAIL: `describe` says `. (kotlin)` for the module, without `java`, and the run on the mixed module finds the Gradle module but reports nothing, since no index is built.
+Expected: FAIL: `describe` says `. (kotlin)` for the module, without `java`, and the run on the mixed module fails: until Step 4 a JVM project's `model` goes the way a TypeScript project's does and looks for `scip-typescript`, which ends the run with an error.
 
 - [ ] **Step 3: Build the index once a run**
 
@@ -4825,7 +4825,7 @@ Expected: the first line of `stage-1.txt` says `indexing N Kotlin and Java files
 - [ ] **Step 2: Read the numbers against criteria 1 to 3**
 
 - **Criterion 1**, a cold run under 5 seconds: the `in .. s` the command prints.
-- **Criterion 2**, the share of files with error nodes: the lines `warn()` prints at the end of `stage-1.txt`, which name each file. To name the syntax that did not parse, add `eprintln!("{}", tree.root_node().to_sexp())` to `read` in `src/languages/tree/mod.rs` for one run, find the `ERROR` node and its parent's kind, and remove the line again. Criterion 2 counts Kotlin files, as the spec words it; write both numbers, Kotlin alone and Kotlin and Java together.
+- **Criterion 2**, the share of files with error nodes: the lines `warn()` prints at the end of `stage-1.txt`, which name each file. To name the syntax that did not parse, add `eprintln!("{}", tree.root_node().to_sexp())` to `read` in `src/languages/tree/mod.rs`, delete the cache directory as Step 1 does (the probe runs only when the index is rebuilt), run once, find the `ERROR` node and its parent's kind, and remove the line again. Criterion 2 counts Kotlin files, as the spec words it; write both numbers, Kotlin alone and Kotlin and Java together.
 - **Criterion 3**, every `module-cycle` finding true: for each one, read its `= note:` lines, open the files, and check that each use is a name in code and not a declaration, a parameter or a local. Record every finding with true or false and why.
 
 - [ ] **Step 3: Write the report**
@@ -4918,5 +4918,5 @@ Stage 1 resolves type names, bare names, `this.member`, and `Type.member` chains
 - `shallow-module` can be reported, on a package whose resolved functions are used from outside; none of the fixtures shows one, and the yardstick shows S (in the stage 1 report).
 - `field-leak` cannot be reported: no field that is not a constant is declared.
 
-Stage 2's plan starts from this baseline, not from nothing.
+Stage 2's plan starts from this baseline, not from nothing. One thing it need not pick up: Java's try-with-resources declares its variable in a `variable_declarator`, which the Java walker already skips as a name and collects as a local, so `resource` needs no rule of its own.
 
