@@ -1089,6 +1089,14 @@ fn quoted(rest: &str, quote: usize, triple: bool) -> usize {
     // ... the rest of the function as it is.
 ```
 
+Its doc comment names all three languages now, in place of `triple-quoted in Python`:
+
+```rust
+/// The length of the string at `rest`, its quote at `quote`: triple-quoted
+/// where the language writes strings of three quotes, or ending at its line's
+/// end if it is never closed.
+```
+
 The reader's first lines:
 
 ```rust
@@ -1166,7 +1174,7 @@ git add Cargo.toml Cargo.lock src/model
 git commit -m "Read Kotlin and Java text in the model"
 ```
 
-Expected: the first build compiles two grammars in C; every test passes, the existing ones unchanged, except `tests/end_to_end.rs` for want of `rust-analyzer`. Clippy with `-D warnings` names `Syntax::of` and `Syntax::Java` as unused after this task; Task 1.2 uses both, and from then on it must be silent after every task.
+Expected: the first build compiles two grammars in C; every test passes, the existing ones unchanged, except `tests/end_to_end.rs` for want of `rust-analyzer`. Clippy with `-D warnings` names `Syntax::of` and `Syntax::Java` as unused after this task; Task 1.2 uses both. Cargo also warns that the three tree-sitter crates are unused dependencies, until Task 1.4 uses `tree-sitter` and the Kotlin grammar, and Task 1.5 the Java grammar; those three warnings are cargo's, not clippy's, and apart from them nothing may be reported after any task.
 
 ### Task 1.2: The decoder reads a document's language
 
