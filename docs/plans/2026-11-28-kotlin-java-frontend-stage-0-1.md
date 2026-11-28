@@ -22,6 +22,8 @@
 
 **`rust-analyzer` is not installed on this machine.** `tests/end_to_end.rs`, the Rust fixtures, and the tool run on its own Rust code fail before this plan's first change and after its last, with `rust-analyzer is not on PATH`. CI has it. Judge the suite by everything else, and do not install it for this plan.
 
+**Tests are checked by mutation.** A test that passes with a rule and without it tests nothing. In each task's code-quality review the reviewer reverts some of the task's new rules in a scratch copy: a rule that no test catches is a finding. Task 1.1's first five tests let eight of its rules be deleted; the task now has ten.
+
 **Reading a command's output.** A hook on this machine (RTK) rewrites shell commands and may collapse piped output to a one-line summary. To read raw output, redirect to a file: `cargo test > /tmp/out.txt 2>&1; tail -30 /tmp/out.txt`.
 
 **Commands.** From the fork's root:
@@ -793,7 +795,7 @@ The model reads each file's text through `Text`, which tokenizes it. The two lan
 - Modify: `src/model/from_scip/mod.rs`
 - Modify: `src/model/from_scip/text.rs`
 
-- [ ] **Step 1: Add the dependencies**
+- [x] **Step 1: Add the dependencies**
 
 In `Cargo.toml`, after `serde_json = "1.0.154"`:
 
@@ -805,9 +807,23 @@ tree-sitter-kotlin-ng = "1.1.0"
 tree-sitter-java = "0.23.5"
 ```
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
-At the end of `mod tests` in `src/model/from_scip/text.rs`:
+After the `access` helper in `mod tests`, and at the end of `mod tests`, in `src/model/from_scip/text.rs`:
+
+```rust
+    /// The text of every token of `text` but a line break.
+    fn token_texts(text: &str, syntax: Syntax) -> Vec<String> {
+        let source = Text::new(text.to_owned(), syntax);
+        source
+            .tokens
+            .iter()
+            .filter(|token| token.kind != Kind::Newline)
+            .map(|token| source.token_text(*token).to_owned())
+            .collect()
+    }
+
+```
 
 ```rust
     #[test]
@@ -824,11 +840,29 @@ At the end of `mod tests` in `src/model/from_scip/text.rs`:
         for token in &source.tokens {
             assert!(text.is_char_boundary(token.start) && text.is_char_boundary(token.end));
         }
+        // The nested comment ends at its last `*/`: none of it is read as code.
+        assert!(
+            source
+                .tokens
+                .iter()
+                .all(|token| !source.token_text(*token).starts_with("still")),
+            "{:?}",
+            token_texts(text, Syntax::Kotlin)
+        );
+        // A raw string of three quotes is one token, a quote inside and all.
+        let raw = source.tokens[source.token_at(text.find("\"\"\"").unwrap()).unwrap()];
+        assert_eq!(source.token_text(raw), "\"\"\"a \" b\"\"\"");
+        // A name in backticks is one identifier, backticks and all.
+        let odd = source.tokens[source.token_at(text.find("`odd").unwrap()).unwrap()];
+        assert_eq!(
+            (odd.kind, source.token_text(odd)),
+            (Kind::Ident, "`odd name`")
+        );
     }
 
     #[test]
     fn java_reads_text_blocks_characters_and_its_imports() {
-        let text = "package p;\nimport a.b.*;\nimport static a.b.C.x;\n\nclass A {\n    char c = '\\'';\n    String s = \"/* not a comment */\";\n    int n = 1 / 2;\n}\n";
+        let text = "package p;\nimport a.b.*;\nimport static a.b.C.x;\n\nclass A {\n    char c = '\\'';\n    String s = \"/* not a comment */\";\n    String block = \"\"\"\n        a \" b\n        \"\"\";\n    int n = 1 / 2;\n}\n";
         let source = Text::new(text.to_owned(), Syntax::Java);
         let imports: Vec<&str> = source
             .imports()
@@ -836,9 +870,20 @@ At the end of `mod tests` in `src/model/from_scip/text.rs`:
             .map(|&(start, end)| &text[start..end])
             .collect();
         assert_eq!(imports, ["import a.b.*;", "import static a.b.C.x;"]);
+        // A text block is one string, across its lines and with a `"` inside.
+        let block = source.tokens[source.token_at(text.find("\"\"\"").unwrap()).unwrap()];
+        assert_eq!(
+            source.token_text(block),
+            "\"\"\"\n        a \" b\n        \"\"\""
+        );
         // Java writes no regular expressions: `/` is a division, one character.
         let slash = source.token_at(text.rfind('/').unwrap()).unwrap();
         assert_eq!(source.token_text(source.tokens[slash]), "/");
+        // After a name the script reader takes for an operator, `of`, too.
+        assert_eq!(
+            token_texts("int half = of / 2; // half\n", Syntax::Java),
+            ["int", "half", "=", "of", "/", "2", ";"]
+        );
     }
 
     #[test]
@@ -847,18 +892,124 @@ At the end of `mod tests` in `src/model/from_scip/text.rs`:
         assert_eq!(access("q.items[0] = 1\n", kotlin, "items"), Access::Write);
         assert_eq!(access("q.items += 1\n", kotlin, "items"), Access::Write);
         assert_eq!(access("q.items++\n", kotlin, "items"), Access::Write);
-        assert_eq!(access("if (q.state == State.PAID)\n", java, "state"), Access::Use);
+        assert_eq!(
+            access("if (q.state == State.PAID)\n", java, "state"),
+            Access::Use
+        );
         assert_eq!(access("q.items.add(x);\n", java, "items"), Access::Use);
         assert_eq!(access("val n = q.limit\n", kotlin, "limit"), Access::Use);
-        assert_eq!(access("fun f(items: Int) = 1\n", kotlin, "items"), Access::Read);
+        assert_eq!(
+            access("fun f(items: Int) = 1\n", kotlin, "items"),
+            Access::Read
+        );
     }
 
     #[test]
     fn a_kotlin_constant_that_ends_with_its_line_is_a_scalar() {
-        let text = "companion object {\n        const val MOST = 16\n    }\n";
+        // No `;` and no `}` end it: the next declaration, on its own line, does.
+        let text = "const val MOST = 16\nconst val LEAST = 1\n";
         let source = Text::new(text.to_owned(), Syntax::Kotlin);
         let at = source.position(text.find("MOST").unwrap());
         assert_eq!(source.declared(at), Declared::Initialized(true));
+    }
+
+    #[test]
+    fn a_number_ends_where_a_kotlin_range_begins() {
+        assert_eq!(
+            token_texts("for (i in 0..n) {}", Syntax::Kotlin),
+            ["for", "(", "i", "in", "0", "..", "n", ")", "{", "}"]
+        );
+        assert_eq!(
+            token_texts("for (i in 1..<n) {}", Syntax::Kotlin),
+            ["for", "(", "i", "in", "1", "..<", "n", ")", "{", "}"]
+        );
+        assert_eq!(
+            token_texts("val half = 1.5", Syntax::Kotlin),
+            ["val", "half", "=", "1.5"]
+        );
+        // In Python and TypeScript `1..2` is still one number.
+        for syntax in [Syntax::Python, Syntax::Script] {
+            assert_eq!(token_texts("x[1..2]", syntax), ["x", "[", "1..2", "]"]);
+        }
+    }
+
+    #[test]
+    fn a_kotlin_or_java_block_body_is_read_as_a_typescript_one() {
+        // Whether the body computes, and how many names it calls.
+        let body = |text: &str, function: &str, syntax| {
+            let source = Text::new(text.to_owned(), syntax);
+            let name = source.position(text.find(function).unwrap());
+            let whole = Range {
+                start: Position { line: 0, column: 0 },
+                end: source.position(text.len()),
+            };
+            (
+                source.computes(name, whole),
+                source
+                    .calls_only_names(name, whole)
+                    .map(|(_, calls)| calls.len()),
+            )
+        };
+        assert_eq!(
+            body("size(): number { items.size }", "size", Syntax::Script),
+            (false, Some(0))
+        );
+        assert_eq!(
+            body("fun size(): Int { items.size }", "size", Syntax::Kotlin),
+            (false, Some(0))
+        );
+        assert_eq!(
+            body("clear(): void { items.clear(); }", "clear", Syntax::Script),
+            (false, Some(1))
+        );
+        assert_eq!(
+            body("void clear() { items.clear(); }", "clear", Syntax::Java),
+            (false, Some(1))
+        );
+        // A body that computes, and a brace and an arrow inside the parameters.
+        assert_eq!(
+            body("total(): number { count + 1 }", "total", Syntax::Script),
+            (true, None)
+        );
+        assert_eq!(
+            body("fun total(): Int { count + 1 }", "total", Syntax::Kotlin),
+            (true, None)
+        );
+        assert_eq!(
+            body(
+                "f(cb: () => void = () => {}) { items.size }",
+                "f(",
+                Syntax::Script
+            ),
+            (false, Some(0))
+        );
+        assert_eq!(
+            body(
+                "fun f(cb: () -> Unit = {}) { items.size }",
+                "f(",
+                Syntax::Kotlin
+            ),
+            (false, Some(0))
+        );
+    }
+
+    #[test]
+    fn the_punctuation_only_kotlin_and_java_write_is_one_token_each() {
+        let source = Text::new(
+            "val x = a?.b ?: c::d\nlist.map { x -> x }\nfor (i in 0..<n) print(i)\nval range = 0..n\n"
+                .to_owned(),
+            Syntax::Kotlin,
+        );
+        let punctuation: Vec<&str> = source
+            .tokens
+            .iter()
+            .filter(|token| token.kind == Kind::Punct)
+            .map(|token| source.token_text(*token))
+            .collect();
+        assert_eq!(
+            punctuation,
+            ["=", "?.", "?:", "::", ".", "->", "..<", "=", ".."]
+        );
     }
 ```
 
@@ -874,7 +1025,16 @@ At the end of `mod tests` in `src/model/from_scip/mod.rs`:
             ["runqueue", "queue", "ring"]
         );
         let loose = symbol("deslop-jvm java app 0 File#");
-        assert_eq!(module_path(Syntax::Java, &loose).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            module_path(Syntax::Java, &loose).unwrap(),
+            Vec::<String>::new()
+        );
+        // A package named by nothing is the root too.
+        let unnamed = symbol("deslop-jvm kotlin app 0 ``/File#");
+        assert_eq!(
+            module_path(Syntax::Kotlin, &unnamed).unwrap(),
+            Vec::<String>::new()
+        );
         assert_eq!(Syntax::of("kotlin"), Some(Syntax::Kotlin));
         assert_eq!(Syntax::of("java"), Some(Syntax::Java));
         assert_eq!(Syntax::of("python"), None);
@@ -886,14 +1046,116 @@ At the end of `mod tests` in `src/model/from_scip/mod.rs`:
             assert!(!is_test_module(syntax, "test"));
         }
     }
+
+    #[test]
+    fn a_kotlin_or_java_package_is_a_module_as_it_is_named() {
+        let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
+        let module = |syntax, text| module_path(syntax, &symbol(text)).unwrap();
+        assert_eq!(
+            module(
+                Syntax::Kotlin,
+                "deslop-jvm kotlin org.example.index 0 `org.example.index`/Table#put."
+            ),
+            ["org", "example", "index"]
+        );
+        assert_eq!(
+            module(Syntax::Java, "deslop-jvm java app 0 `index`/Table#put."),
+            ["index"]
+        );
+        assert_eq!(
+            module(
+                Syntax::Kotlin,
+                "deslop-jvm kotlin app 0 `src.tools`/Tool#run."
+            ),
+            ["src", "tools"]
+        );
+        // Python's is still normalized there: its `index` is a file's stem.
+        assert_eq!(
+            module(
+                Syntax::Python,
+                "scip-python python api 0 `app.index`/Row#name."
+            ),
+            ["app"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_or_java_method_takes_an_instance_but_a_constructor_or_a_static_method_does_not() {
+        let mut builder = Builder::new(Syntax::Kotlin, "app");
+        let root = builder.tree.root();
+        let item = |name: &str, kind, parent| Item {
+            name: name.to_owned(),
+            owner: root,
+            module: None,
+            file: None,
+            kind,
+            parent,
+            trait_impl: false,
+            takes_self: false,
+            holds_nothing: false,
+        };
+        let parent = Some(ItemId::new(0));
+        builder.items.push(item("Queue", ItemKind::Type, None));
+        builder.symbol_of.push("Queue");
+        // A method's symbol is its name here.
+        for (name, kind) in [
+            ("Queue::size", Some(METHOD)),
+            ("Queue::init", Some(CONSTRUCTOR)),
+            ("Queue::of", Some(STATIC_METHOD)),
+            ("Queue::clear", None),
+        ] {
+            builder.items.push(item(name, ItemKind::Function, parent));
+            builder.symbol_of.push(name);
+            if let Some(kind) = kind {
+                builder.kinds.insert(name, kind);
+            }
+        }
+        builder.mark_methods();
+        for (method, takes_self) in builder.items[1..].iter().zip([true, false, false, true]) {
+            assert_eq!(method.takes_self, takes_self, "{}", method.name);
+        }
+    }
 ```
 
-- [ ] **Step 3: Run them to see them fail**
+Two tests that are already there gain what the two languages add to what they check. At the end of `fn modules_are_named_as_the_language_names_them() {` in `src/model/from_scip/mod.rs`:
+
+```rust
+        // A Kotlin or Java file's path names no module: its package does.
+        for syntax in [Syntax::Kotlin, Syntax::Java] {
+            assert!(file_module_path(syntax, "src/main/java/a/T.kt").is_empty());
+        }
+```
+
+And at the end of `fn what_a_definition_declares() {` in `src/model/from_scip/text.rs`:
+
+```rust
+        let kotlin = Syntax::Kotlin;
+        assert_eq!(
+            declared("val size: Int\n", kotlin, "size"),
+            Declared::Annotated(true)
+        );
+        assert_eq!(
+            declared("val items: List<Item>\n", kotlin, "items"),
+            Declared::Annotated(false)
+        );
+        // A bare name the list does not hold: the list alone decides.
+        assert_eq!(
+            declared("val name: CharSequence\n", kotlin, "name"),
+            Declared::Annotated(false)
+        );
+        // No `;` ends the type: the next line does.
+        assert_eq!(
+            declared("val size: Int\nfun clear() {}\n", kotlin, "size"),
+            Declared::Annotated(true)
+        );
+```
+
+- [x] **Step 3: Run them to see them fail**
 
 Run: `cargo test --release -- from_scip 2>&1 | tail -30`
 Expected: FAIL with `error[E0599]: no variant named `Kotlin` found for enum `Syntax``.
 
-- [ ] **Step 4: Add the two syntaxes**
+- [x] **Step 4: Add the two syntaxes**
 
 In `src/model/from_scip/mod.rs`:
 
@@ -926,20 +1188,28 @@ impl Syntax {
 `module_path` and `file_module_path` get their arms. A file with no `package` line is the module's root:
 
 ```rust
+/// The module a symbol is in, or is, below its package: the dotted name of
+/// Python's first descriptor, `app.store.table`; the directories and file of
+/// TypeScript's, `src/store/`table.ts``; for Kotlin and Java the package's
+/// parts, as it names them.
 fn module_path(syntax: Syntax, symbol: &Symbol) -> Option<Vec<String>> {
     let namespaces = symbol.namespaces();
     let path: Vec<String> = match syntax {
         Syntax::Python => namespaces.first()?.split('.').map(str::to_owned).collect(),
         Syntax::Script => namespaces.iter().map(|&name| name.to_owned()).collect(),
-        Syntax::Kotlin | Syntax::Java => match namespaces.first().copied() {
-            // No `package` line, or an empty one: the module's root.
-            None | Some("") => Vec::new(),
-            Some(package) => package.split('.').map(str::to_owned).collect(),
-        },
+        Syntax::Kotlin | Syntax::Java => {
+            // A package is a module as it is named: no part is a folder or a file's stem.
+            return Some(match namespaces.first().copied() {
+                // No `package` line, or an empty one: the module's root.
+                None | Some("") => Vec::new(),
+                Some(package) => package.split('.').map(str::to_owned).collect(),
+            });
+        }
     };
     Some(normal_path(syntax, path))
 }
 
+/// The module of the file at `path`, for a document whose index does not say.
 fn file_module_path(syntax: Syntax, path: &str) -> Vec<String> {
     if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
         return Vec::new();
@@ -951,6 +1221,7 @@ fn file_module_path(syntax: Syntax, path: &str) -> Vec<String> {
     };
     normal_path(syntax, path.split('/').map(str::to_owned).collect())
 }
+
 ```
 
 `is_test_file` starts with the two languages, and a package is never test code by its name. Both functions keep a `match syntax` below, which gets one arm more, so that it stays exhaustive:
@@ -962,6 +1233,10 @@ fn file_module_path(syntax: Syntax, path: &str) -> Vec<String> {
 The functions:
 
 ```rust
+/// Python's `test_x.py`, `x_test.py`, `conftest.py` and what `tests/` holds;
+/// TypeScript's `x.test.ts`, `x.spec.ts`, `x.stories.tsx`, and what
+/// `__tests__/`, `tests/` and the like hold; Kotlin's and Java's: what the
+/// test source sets hold.
 fn is_test_file(syntax: Syntax, path: &str) -> bool {
     if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
         // A Gradle module's tests are in a source set of their own.
@@ -971,7 +1246,30 @@ fn is_test_file(syntax: Syntax, path: &str) -> bool {
             .any(|pair| pair[0] == "src" && is_test_source_set(pair[1]));
     }
     let mut parts: Vec<&str> = path.split('/').collect();
-    // ... the function as it is.
+    let file = parts.pop().unwrap_or_default();
+    let directories = [
+        "tests",
+        "test",
+        "__tests__",
+        "__mocks__",
+        "e2e",
+        "cypress",
+        "testing",
+    ];
+    if parts.iter().any(|part| directories.contains(part)) {
+        return true;
+    }
+    match syntax {
+        Syntax::Python => {
+            let stem = file.trim_end_matches(".py");
+            stem.starts_with("test_") || stem.ends_with("_test") || stem == "conftest"
+        }
+        Syntax::Script => [".test.", ".spec.", ".stories.", ".e2e."]
+            .iter()
+            .any(|mark| file.contains(mark)),
+        Syntax::Kotlin | Syntax::Java => unreachable!("the two languages returned above"),
+    }
+}
 ```
 
 ```rust
@@ -996,7 +1294,28 @@ fn is_test_module(syntax: Syntax, name: &str) -> bool {
                 ),
 ```
 
-- [ ] **Step 5: Teach the token reader the two languages**
+Its doc comment now says what the arm does:
+
+```rust
+    /// Marks the methods that take an instance: in Python those with a
+    /// `self` parameter, in TypeScript those of a class not written `static`,
+    /// in Kotlin and Java any but a constructor or a static method.
+```
+
+The head of `mod.rs` names the two languages too:
+
+```rust
+//! A Python, TypeScript, JavaScript, Kotlin or Java project's SCIP index, and its files'
+//! text, turned into the plain model the lints read. The project is the
+//! model's one package; its modules are its packages and files, as the
+//! language names them: `app.store.table` for `app/store/table.py`,
+//! `store::table` for `src/store/table.ts`, and the package's parts for
+//! Kotlin and Java, `org.example.index`. In Python, TypeScript and JavaScript
+//! a leading `src` is no level, and `__init__.py` and `index.ts` are their
+//! directory's module, as `mod.rs` is.
+```
+
+- [x] **Step 5: Teach the token reader the two languages**
 
 In `src/model/from_scip/text.rs`:
 
@@ -1125,6 +1444,7 @@ and these arms in place of the ones they name:
                 Some(length) => (Some(Kind::Literal), length),
                 None => (Some(Kind::Punct), 1),
             },
+            b'0'..=b'9' => (Some(Kind::Literal), number(rest, jvm)),
 ```
 
 The punctuation at the end of the reader:
@@ -1159,12 +1479,47 @@ fn block_comment(rest: &str, nested: bool) -> usize {
 }
 ```
 
-- [ ] **Step 6: Run the tests**
+The head of `text.rs` names the two languages, and so does the comment above `imports`:
+
+```rust
+//! What the index leaves out of a Python, TypeScript, JavaScript, Kotlin or Java file, read
+//! from its tokens: which names are in `import` statements, what code does
+//! with a field it names, whether a field's declared type or first value is a
+//! scalar, and what a method's body is when it only hands out or overwrites a
+//! field. Comments are left out; a string, f-string or template literal is
+//! one token, so a name inside one is only read.
+```
+
+```rust
+    /// Where each import is, by byte offsets: Python's `import` and `from`
+    /// statements; `import ... from "m"`, `export ... from "m"`, `export { .. }`
+    /// and `const x = require("m")`; Kotlin's and Java's `import`.
+```
+
+A Kotlin range is written `0..n`, with no space, so a number ends where it begins:
+
+```rust
+/// The length of the number at `rest`. Kotlin writes a range `0..n` with no
+/// space. The two languages read numbers by this one path, so there the number
+/// ends at the first `..`, and `n` is read.
+fn number(rest: &str, range: bool) -> usize {
+    let length = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(rest.len());
+    if range {
+        rest[..length].find("..").unwrap_or(length)
+    } else {
+        length
+    }
+}
+```
+
+- [x] **Step 6: Run the tests**
 
 Run: `cargo test --release -- from_scip 2>&1 | tail -30`
-Expected: PASS, with the four new tests among them. If the compiler lists a `match` that is not exhaustive, it is one of the arms above that was missed; the error names the line.
+Expected: PASS, with the ten new tests among them. If the compiler lists a `match` that is not exhaustive, it is one of the arms above that was missed; the error names the line.
 
-- [ ] **Step 7: Build once, so that `Cargo.lock` lists the grammars, then commit**
+- [x] **Step 7: Build once, so that `Cargo.lock` lists the grammars, then commit**
 
 ```bash
 cargo build --release 2>&1 | tail -3
@@ -5002,6 +5357,15 @@ Report to the user: the three numbers, the cycles with their verdicts, and that 
 - Inheritance, receivers typed by what they are initialized from, `tangle` and `shallow-module` fixtures: stages 2 and 3.
 - `README.md` and `docs/languages.md`: stage 4, with the pull request to the port.
 - Any file of the yardstick in the repository: never.
+
+Known limits of the text reader, which stage 1's result does not depend on. Later plans pick them up:
+
+- A Kotlin function with an expression body (`fun size() = items.size`) has no body for `body`, so such an accessor is not recognized. Stage 2 decides whether `body` reads `=`, or the walker supplies the body.
+- Java writes a field's type before its name (`private int head;`), which `declared` does not read; `JVM_SCALARS` serves Kotlin's `size: Int`. Stage 3, with fields.
+- A Kotlin raw string that ends in a backslash before its closing quotes, and an `import` continued on its next line, are read wrong. Both are rare.
+- Three `unreachable!` arms are kept right by the guard above them, in `file_module_path`, `is_test_file` and `is_test_module`.
+- `mark_methods`'s arm for the two languages has no unit test of its own: no test of this plan builds a model from a hand-made index.
+- Test code is what the `test`, `androidTest` and `test*` source sets hold, as the spec says. A source set such as `commonTest` or `jvmTest` is read as production code unless the spec's rule is widened.
 
 ## What stage 1 already reports, for the next plan
 
