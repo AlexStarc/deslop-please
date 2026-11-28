@@ -9,6 +9,185 @@ mod kotlin;
 mod scip;
 mod table;
 
+use std::collections::HashMap;
+
+use table::Table;
+
+/// A file to index: the package field of its symbols (`module`), its path in
+/// the index, and its text.
+pub struct Source<'a> {
+    pub module: &'a str,
+    pub path: &'a str,
+    pub text: &'a str,
+}
+
+/// An index, and what its parse found.
+pub struct Indexed {
+    pub bytes: Vec<u8>,
+    pub files: usize,
+    /// Each file that did not parse cleanly, with its count of error nodes.
+    pub unparsed: Vec<(String, usize)>,
+}
+
+/// The SCIP index of `sources`. Every symbol's package field is its file's `module`.
+pub fn index(sources: &[Source<'_>]) -> Indexed {
+    let reads = read_all(sources);
+    let declared: Vec<table::Declared<'_>> = sources
+        .iter()
+        .zip(&reads)
+        .map(|(source, (facts, _))| table::Declared {
+            module: source.module,
+            language: language(source.path),
+            package: package(facts),
+            facts,
+        })
+        .collect();
+    let table = Table::new(&declared);
+    let documents: Vec<scip::Document> = sources
+        .iter()
+        .zip(&reads)
+        .map(|(source, (facts, _))| document(source, facts, &table))
+        .collect();
+    Indexed {
+        unparsed: sources
+            .iter()
+            .zip(&reads)
+            .filter(|(_, (facts, _))| facts.errors > 0)
+            .map(|(source, (facts, _))| (source.path.to_owned(), facts.errors))
+            .collect(),
+        files: sources.len(),
+        bytes: scip::index(&documents),
+    }
+}
+
+/// One document: the package's definition first, then every definition and
+/// every resolved use, in the order they are written.
+fn document(source: &Source<'_>, facts: &Facts, table: &Table) -> scip::Document {
+    let language = language(source.path);
+    let package = package(facts);
+    let symbols: Vec<(String, u64)> = facts
+        .declarations
+        .iter()
+        .map(|declaration| {
+            (
+                table.declared(
+                    language,
+                    source.module,
+                    package,
+                    &declaration.path,
+                    declaration.kind,
+                ),
+                declaration.kind.number(),
+            )
+        })
+        .collect();
+    // The model reads a document's module from its first definition.
+    let mut occurrences = vec![scip::Occurrence {
+        range: facts
+            .package
+            .as_ref()
+            .map_or([0, 0, 0, 0], |(_, range)| *range),
+        symbol: format!("deslop-jvm {language} {} 0 `{package}`/", source.module),
+        definition: true,
+        enclosing: None,
+    }];
+    occurrences.extend(facts.declarations.iter().zip(&symbols).map(
+        |(declaration, (symbol, _))| scip::Occurrence {
+            range: declaration.name,
+            symbol: symbol.clone(),
+            definition: true,
+            enclosing: Some(declaration.whole),
+        },
+    ));
+    let scope = table::Scope {
+        module: source.module,
+        package,
+        imports: &facts.imports,
+    };
+    for use_ in &facts.uses {
+        for (id, range) in table.resolve(use_, &scope) {
+            occurrences.push(scip::Occurrence {
+                range,
+                symbol: table.symbol(id),
+                definition: false,
+                enclosing: None,
+            });
+        }
+    }
+    let mut rest = occurrences.split_off(1);
+    rest.sort_unstable_by_key(|occurrence| (occurrence.range[0], occurrence.range[1]));
+    occurrences.extend(rest);
+    scip::Document {
+        path: source.path.to_owned(),
+        language,
+        occurrences,
+        symbols,
+    }
+}
+
+/// `kotlin` or `java`, as the index names a document's language.
+fn language(path: &str) -> &'static str {
+    if path.ends_with(".kt") {
+        "kotlin"
+    } else {
+        "java"
+    }
+}
+
+fn package(facts: &Facts) -> &str {
+    facts.package.as_ref().map_or("", |(name, _)| name.as_str())
+}
+
+/// Every file's facts, parsed in parallel: a parser per language per thread.
+fn read_all<'a>(sources: &[Source<'a>]) -> Vec<(Facts, Lines<'a>)> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let batch = sources.len().div_ceil(threads).max(1);
+    let mut reads: Vec<Option<(Facts, Lines<'a>)>> = sources.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        for (sources, reads) in sources.chunks(batch).zip(reads.chunks_mut(batch)) {
+            scope.spawn(move || {
+                let mut parsers: HashMap<&'static str, tree_sitter::Parser> = HashMap::new();
+                for (source, slot) in sources.iter().zip(reads.iter_mut()) {
+                    *slot = Some(read(source, &mut parsers));
+                }
+            });
+        }
+    });
+    reads
+        .into_iter()
+        .map(|read| read.expect("every file was read"))
+        .collect()
+}
+
+fn read<'a>(
+    source: &Source<'a>,
+    parsers: &mut HashMap<&'static str, tree_sitter::Parser>,
+) -> (Facts, Lines<'a>) {
+    let language = language(source.path);
+    let parser = parsers.entry(language).or_insert_with(|| {
+        let grammar: tree_sitter::Language = if language == "kotlin" {
+            tree_sitter_kotlin_ng::LANGUAGE.into()
+        } else {
+            tree_sitter_java::LANGUAGE.into()
+        };
+        let mut parser = tree_sitter::Parser::new();
+        // A grammar that ships with the binary always loads.
+        parser.set_language(&grammar).expect("a bundled grammar");
+        parser
+    });
+    let lines = Lines::new(source.text);
+    let facts = match parser.parse(source.text, None) {
+        Some(tree) if language == "kotlin" => kotlin::read(source.text, &tree, &lines),
+        Some(tree) => java::read(source.text, &tree, &lines),
+        // Only a timeout or a cancellation gives no tree: nothing of it is read.
+        None => Facts {
+            errors: 1,
+            ..Facts::default()
+        },
+    };
+    (facts, lines)
+}
+
 /// Raised whenever the resolver or a grammar changes, so that a changed
 /// front end never reads an old index.
 pub const FRONT_END_VERSION: u32 = 1;
@@ -155,5 +334,240 @@ mod tests {
         assert_eq!(lines.range(12, 13), [0, 11, 0, 12]);
         // `2` is at byte 25 and column 9: `😀` is four bytes and two units.
         assert_eq!(lines.range(25, 26), [1, 9, 1, 10]);
+    }
+
+    #[test]
+    fn an_index_names_each_use_with_the_symbol_of_what_it_declares() {
+        let sources = [
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/kotlin/netlib/net/kinds/Stream.kt",
+                text: "package netlib.net.kinds\n\nimport netlib.net.socket.BACKLOG_MOST\n\nclass Stream {\n    companion object {\n        fun open(backlog: Int): Stream? = if (backlog > BACKLOG_MOST) null else Stream(backlog)\n    }\n}\n",
+            },
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/kotlin/netlib/net/socket/Socket.kt",
+                text: "package netlib.net.socket\n\nimport netlib.net.kinds.Stream\n\nconst val BACKLOG_MOST = 16\n\nfun listen(backlog: Int): Stream? = Stream.open(backlog)\n",
+            },
+        ];
+        let indexed = index(&sources);
+        assert_eq!(indexed.files, 2);
+        assert!(indexed.unparsed.is_empty(), "{:?}", indexed.unparsed);
+        let read = crate::scip::read(&indexed.bytes).unwrap();
+        assert_eq!(read.documents.len(), 2);
+        let socket = &read.documents[1];
+        assert_eq!(socket.language, Some("kotlin"));
+        // The package comes first, and it is a definition.
+        assert_eq!(
+            socket.occurrences[0].symbol,
+            "deslop-jvm kotlin netlib 0 `netlib.net.socket`/"
+        );
+        assert!(socket.occurrences[0].definition);
+        let references: Vec<&str> = socket
+            .occurrences
+            .iter()
+            .filter(|occurrence| !occurrence.definition)
+            .map(|occurrence| occurrence.symbol)
+            .collect();
+        assert_eq!(
+            references,
+            [
+                "deslop-jvm kotlin netlib 0 `netlib.net.kinds`/Stream#",
+                "deslop-jvm kotlin netlib 0 `netlib.net.kinds`/Stream#",
+                "deslop-jvm kotlin netlib 0 `netlib.net.kinds`/Stream#Companion#`open`().",
+            ]
+        );
+        let kinds: Vec<(&str, u64)> = socket
+            .symbols
+            .iter()
+            .map(|information| (information.symbol, information.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (
+                    "deslop-jvm kotlin netlib 0 `netlib.net.socket`/BACKLOG_MOST.",
+                    8
+                ),
+                (
+                    "deslop-jvm kotlin netlib 0 `netlib.net.socket`/`listen`().",
+                    17
+                ),
+            ]
+        );
+        // After the package: every definition and every use where it is written, a use that
+        // comes before what it names included. `(is a definition, where its name starts, what it names)`.
+        let written: Vec<(bool, (u32, u32), &str)> = socket
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let range = occurrence.range;
+                let names = occurrence.symbol.rsplit('/').next().unwrap_or_default();
+                (
+                    occurrence.definition,
+                    (range.start.line, range.start.column),
+                    names,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (true, (0, 8), ""),
+                (true, (4, 10), "BACKLOG_MOST."),
+                (true, (6, 4), "`listen`()."),
+                (false, (6, 26), "Stream#"),
+                (false, (6, 36), "Stream#"),
+                (false, (6, 43), "Stream#Companion#`open`()."),
+            ]
+        );
+        // A definition says what encloses it: `listen` is the whole of its line.
+        let listen = &socket.occurrences[2];
+        assert_eq!(
+            listen.enclosing.map(|whole| (
+                whole.start.line,
+                whole.start.column,
+                whole.end.line,
+                whole.end.column
+            )),
+            Some((6, 0, 6, 56))
+        );
+    }
+
+    #[test]
+    fn a_java_file_an_unparsed_file_and_a_file_with_no_package_are_indexed_as_they_are() {
+        let sources = [
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/java/netlib/net/App.java",
+                text: "package netlib.net;\n\nimport netlib.net.util.Tool;\n\nclass App {\n    Tool make() { return new Tool(); }\n    static final int MOST = 16;\n}\n",
+            },
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/java/netlib/net/util/Tool.java",
+                text: "package netlib.net.util;\n\nclass Tool {\n    int size = ;\n}\n",
+            },
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/kotlin/Loose.kt",
+                text: "class Loose\n",
+            },
+            // A use written above the `package` line: a file's annotation.
+            Source {
+                module: "netlib",
+                path: "netlib/src/main/kotlin/netlib/net/Annotated.kt",
+                text: "@file:JvmName(\"Sockets\")\n\npackage netlib.net\n\nclass Annotated\n\nannotation class JvmName\n",
+            },
+        ];
+        let indexed = index(&sources);
+        assert_eq!(indexed.files, 4);
+        // What did not parse is named, with how many nodes of it did not.
+        assert_eq!(indexed.unparsed.len(), 1, "{:?}", indexed.unparsed);
+        assert_eq!(
+            indexed.unparsed[0].0,
+            "netlib/src/main/java/netlib/net/util/Tool.java"
+        );
+        assert!(indexed.unparsed[0].1 >= 1, "{}", indexed.unparsed[0].1);
+        let read = crate::scip::read(&indexed.bytes).unwrap();
+        // The language is read from each file's name, and the documents keep the order of their files.
+        let languages: Vec<&str> = read
+            .documents
+            .iter()
+            .filter_map(|document| document.language)
+            .collect();
+        assert_eq!(languages, ["java", "java", "kotlin", "kotlin"]);
+        let app = &read.documents[0];
+        // Where each occurrence is written, in the file's order: a use of `Tool` comes before the
+        // constant it is written under.
+        let written: Vec<(bool, (u32, u32), &str)> = app
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let range = occurrence.range;
+                let names = occurrence.symbol.rsplit('/').next().unwrap_or_default();
+                (
+                    occurrence.definition,
+                    (range.start.line, range.start.column),
+                    names,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (true, (0, 8), ""),
+                (true, (4, 6), "App#"),
+                (false, (5, 4), "Tool#"),
+                (true, (5, 9), "App#`make`()."),
+                (false, (5, 29), "Tool#"),
+                (true, (6, 21), "App#MOST."),
+            ]
+        );
+        assert_eq!(
+            app.occurrences[4].symbol,
+            "deslop-jvm java netlib 0 `netlib.net.util`/Tool#"
+        );
+        // The definition of `App`: its name, and the whole class as what encloses it.
+        let class = &app.occurrences[1];
+        assert!(class.definition);
+        let (range, whole) = (class.range, class.enclosing.unwrap());
+        assert_eq!(
+            (
+                range.start.line,
+                range.start.column,
+                range.end.line,
+                range.end.column
+            ),
+            (4, 6, 4, 9)
+        );
+        assert_eq!(
+            (
+                whole.start.line,
+                whole.start.column,
+                whole.end.line,
+                whole.end.column
+            ),
+            (4, 0, 7, 1)
+        );
+        // A file with no `package` line: its package is named by nothing, at the file's start.
+        let loose = &read.documents[2];
+        assert_eq!(
+            loose.occurrences[0].symbol,
+            "deslop-jvm kotlin netlib 0 ``/"
+        );
+        let range = loose.occurrences[0].range;
+        assert_eq!(
+            (
+                range.start.line,
+                range.start.column,
+                range.end.line,
+                range.end.column
+            ),
+            (0, 0, 0, 0)
+        );
+        // The package's definition comes first even where a use is written above the `package` line.
+        let annotated = &read.documents[3];
+        let written: Vec<(bool, (u32, u32), &str)> = annotated
+            .occurrences
+            .iter()
+            .map(|occurrence| {
+                let range = occurrence.range;
+                let names = occurrence.symbol.rsplit('/').next().unwrap_or_default();
+                (
+                    occurrence.definition,
+                    (range.start.line, range.start.column),
+                    names,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (true, (2, 8), ""),
+                (false, (0, 6), "JvmName#"),
+                (true, (4, 6), "Annotated#"),
+                (true, (6, 17), "JvmName#"),
+            ]
+        );
     }
 }
