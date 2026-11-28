@@ -22,6 +22,8 @@
 
 **`rust-analyzer` is not installed on this machine.** `tests/end_to_end.rs`, the Rust fixtures, and the tool run on its own Rust code fail before this plan's first change and after its last, with `rust-analyzer is not on PATH`. CI has it. Judge the suite by everything else, and do not install it for this plan.
 
+**Reading a command's output.** A hook on this machine (RTK) rewrites shell commands and may collapse piped output to a one-line summary. To read raw output, redirect to a file: `cargo test > /tmp/out.txt 2>&1; tail -30 /tmp/out.txt`.
+
 **Commands.** From the fork's root:
 
 ```bash
@@ -191,7 +193,7 @@ mod tests {
 - [ ] **Step 4: Run them to see them fail**
 
 Run: `cd /Users/a-starch/work/project/oss/deslop-spike && cargo test 2>&1 | tail -20`
-Expected: FAIL, `error[E0412]: cannot find type File` and the same for `read_file`, `Graph`, `strongly_connected`.
+Expected: FAIL, `cannot find type \`File\``, and the same for `read_file`, `Graph` and `strongly_connected`. On the first build cargo's warnings about unused dependencies print last, so read the error lines and not only the tail.
 
 - [ ] **Step 5: Write the spike**
 
@@ -338,7 +340,6 @@ fn read_file(name: &str, text: &str, kotlin: bool) -> File {
         let mut reader = Reader {
             text,
             kotlin,
-            name,
             package: String::new(),
             imports: Vec::new(),
             types: Vec::new(),
@@ -361,7 +362,6 @@ fn read_file(name: &str, text: &str, kotlin: bool) -> File {
 struct Reader<'a> {
     text: &'a str,
     kotlin: bool,
-    name: &'a str,
     package: String,
     imports: Vec<(String, String, bool, usize)>,
     types: Vec<String>,
