@@ -1,9 +1,11 @@
-//! A Python, TypeScript or JavaScript project's SCIP index, and its files'
+//! A Python, TypeScript, JavaScript, Kotlin or Java project's SCIP index, and its files'
 //! text, turned into the plain model the lints read. The project is the
 //! model's one package; its modules are its packages and files, as the
 //! language names them: `app.store.table` for `app/store/table.py`,
-//! `store::table` for `src/store/table.ts`. A leading `src` is no level, and
-//! `__init__.py` and `index.ts` are their directory's module, as `mod.rs` is.
+//! `store::table` for `src/store/table.ts`, and the package's parts for
+//! Kotlin and Java, `org.example.index`. In Python and TypeScript a leading
+//! `src` is no level, and `__init__.py` and `index.ts` are their directory's
+//! module, as `mod.rs` is.
 //!
 //! The items are the classes, interfaces, enums and type aliases (types);
 //! functions, methods and constructors; class attributes and properties
@@ -576,7 +578,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Marks the methods that take an instance: in Python those with a
-    /// `self` parameter, in TypeScript those of a class not written `static`.
+    /// `self` parameter, in TypeScript those of a class not written `static`,
+    /// in Kotlin and Java any but a constructor or a static method.
     fn mark_methods(&mut self) {
         for id in 0..self.items.len() {
             let item = &self.items[id];
@@ -931,7 +934,8 @@ fn reaches(wrappers: &HashMap<ItemId, Wrapper>, from: ItemId, to: ItemId) -> boo
 
 /// The module a symbol is in, or is, below its package: the dotted name of
 /// Python's first descriptor, `app.store.table`; the directories and file of
-/// TypeScript's, `src/store/`table.ts``.
+/// TypeScript's, `src/store/`table.ts``; for Kotlin and Java the package's
+/// parts, as it names them.
 fn module_path(syntax: Syntax, symbol: &Symbol) -> Option<Vec<String>> {
     let namespaces = symbol.namespaces();
     let path: Vec<String> = match syntax {
@@ -985,7 +989,8 @@ fn normal_path(syntax: Syntax, mut path: Vec<String>) -> Vec<String> {
 
 /// Python's `test_x.py`, `x_test.py`, `conftest.py` and what `tests/` holds;
 /// TypeScript's `x.test.ts`, `x.spec.ts`, `x.stories.tsx`, and what
-/// `__tests__/`, `tests/` and the like hold.
+/// `__tests__/`, `tests/` and the like hold; Kotlin's and Java's: what the
+/// test source sets hold.
 fn is_test_file(syntax: Syntax, path: &str) -> bool {
     if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
         // A Gradle module's tests are in a source set of their own.

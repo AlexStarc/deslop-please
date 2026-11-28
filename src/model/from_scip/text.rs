@@ -1,4 +1,4 @@
-//! What the index leaves out of a Python, TypeScript or JavaScript file, read
+//! What the index leaves out of a Python, TypeScript, JavaScript, Kotlin or Java file, read
 //! from its tokens: which names are in `import` statements, what code does
 //! with a field it names, whether a field's declared type or first value is a
 //! scalar, and what a method's body is when it only hands out or overwrites a
@@ -218,7 +218,7 @@ impl Text {
 
     /// Where each import is, by byte offsets: Python's `import` and `from`
     /// statements; `import ... from "m"`, `export ... from "m"`, `export { .. }`
-    /// and `const x = require("m")`.
+    /// and `const x = require("m")`; Kotlin's and Java's `import`.
     pub fn imports(&self) -> Vec<(usize, usize)> {
         let tokens = &self.tokens;
         let mut imports = Vec::new();
