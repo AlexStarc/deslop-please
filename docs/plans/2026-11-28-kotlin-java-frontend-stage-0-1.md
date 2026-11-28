@@ -1382,6 +1382,8 @@ Expected: every test passes. Do not run clippy with `-D warnings` yet: `Document
 
 A walker turns one tree into `Facts`: the package, the declarations, the imports, and every name the code writes. It resolves nothing.
 
+Kotlin's default imports (`kotlin.*`, `kotlin.collections.*` and the rest) are no candidates, as the spec lists them among the scopes. They never change a result: Kotlin looks at them last, so a symbol of the build that is the only candidate wins over them in Kotlin too, and where two of the build's symbols compete the name is left alone either way.
+
 **Files:**
 - Modify: `src/languages/tree/mod.rs`
 - Create: `src/languages/tree/kotlin.rs`
