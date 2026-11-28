@@ -8,6 +8,7 @@
 
 mod detect;
 mod index;
+mod tree;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
