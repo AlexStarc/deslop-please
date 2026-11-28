@@ -4731,7 +4731,7 @@ git commit -m "Index Kotlin and Java files into SCIP"
 - Modify: `src/languages/detect.rs`
 - Modify: `src/main.rs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `src/languages/mod.rs`: the two languages join the list of the first test,
 
@@ -4757,7 +4757,11 @@ and a test is added for how a module is named:
             let source = root.join(module).join("src/main/kotlin/x/X.kt");
             std::fs::create_dir_all(source.parent().unwrap()).unwrap();
             std::fs::write(source, "package x\n").unwrap();
-            std::fs::write(root.join(module).join("build.gradle.kts"), "plugins { java }\n").unwrap();
+            std::fs::write(
+                root.join(module).join("build.gradle.kts"),
+                "plugins { java }\n",
+            )
+            .unwrap();
         }
         let names = |start: &Path| {
             detect(start, None, &[])
@@ -4767,12 +4771,16 @@ and a test is added for how a module is named:
                 .collect::<Vec<_>>()
         };
         // Two modules called `ui` stay apart; whitespace becomes `-`.
-        assert_eq!(names(&root), ["inner/ui", "outer/inner", "outer/ui", "with-space"]);
+        assert_eq!(
+            names(&root),
+            ["inner/ui", "outer/inner", "outer/ui", "with-space"]
+        );
         // At the start itself, the module is its directory's name.
         assert_eq!(names(&root.join("outer/inner")), ["inner"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 ```
+
 
 In `src/languages/detect.rs`: the helper and the three tests take the source sets. `found` calls `detect(root, language, &[])`, and so does every `detect(&root, ..)` in the file. Then two tests are added:
 
@@ -4786,12 +4794,16 @@ In `src/languages/detect.rs`: the helper and the three tests take the source set
                 ("app/src/main/java/com/x/A.kt", "package com.x\n"),
                 ("app/src/main/kotlin/com/x/B.java", "package com.x\n"),
                 ("app/src/main/res/values/strings.xml", ""),
+                // A Kotlin file outside `java` or `kotlin` is no source.
+                ("app/src/main/other/E.kt", "package com.x\n"),
                 ("app/src/flavorOne/java/com/x/C.kt", "package com.x\n"),
                 ("app/src/test/java/com/x/ATest.kt", "package com.x\n"),
                 ("app/src/androidTest/java/com/x/D.kt", "package com.x\n"),
                 ("app/build/generated/source/C.kt", "package com.x\n"),
                 ("lib/build.gradle", "plugins { java }\n"),
                 ("lib/src/main/java/com/y/Y.kt", "package com.y\n"),
+                ("only/build.gradle", "plugins { java }\n"),
+                ("only/src/main/java/com/z/Z.java", "package com.z;\n"),
             ],
         );
         let projects = |sets: &[String]| {
@@ -4815,14 +4827,28 @@ In `src/languages/detect.rs`: the helper and the three tests take the source set
                         "src/test/java/com/x/ATest.kt".to_owned(),
                     ]
                 ),
-                ("lib/".to_owned(), Language::Kotlin, vec!["src/main/java/com/y/Y.kt".to_owned()]),
+                (
+                    "lib/".to_owned(),
+                    Language::Kotlin,
+                    vec!["src/main/java/com/y/Y.kt".to_owned()]
+                ),
+                // A module is Java until a Kotlin file is found in it.
+                (
+                    "only/".to_owned(),
+                    Language::Java,
+                    vec!["src/main/java/com/z/Z.java".to_owned()]
+                ),
             ]
         );
         let flavor = vec!["flavorOne".to_owned()];
-        assert!(projects(&flavor)[0].2.contains(&"src/flavorOne/java/com/x/C.kt".to_owned()));
+        assert!(
+            projects(&flavor)[0]
+                .2
+                .contains(&"src/flavorOne/java/com/x/C.kt".to_owned())
+        );
         // Either name keeps a module that has Kotlin and Java both.
-        assert_eq!(detect(&root, Some(Language::Java), &[]).unwrap().len(), 2);
-        assert_eq!(detect(&root, Some(Language::Kotlin), &[]).unwrap().len(), 2);
+        assert_eq!(detect(&root, Some(Language::Java), &[]).unwrap().len(), 3);
+        assert_eq!(detect(&root, Some(Language::Kotlin), &[]).unwrap().len(), 3);
         // A source set that no module has is an error.
         let error = detect(&root, None, &["nope".to_owned()])
             .err()
@@ -4853,8 +4879,29 @@ In `src/languages/detect.rs`: the helper and the three tests take the source set
         );
         assert_eq!(found(&root, Some(Language::Kotlin)).len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
+        // A tree of Java files only is a Java project when Java is asked for by name.
+        let java = tree("loose-java", &[("tools/B.java", "package tools;\n")]);
+        // Asked for as Kotlin, it is still a Java project: the family's name is whichever file is found.
+        assert_eq!(
+            found(&java, Some(Language::Kotlin)),
+            [(
+                "".to_owned(),
+                Language::Java,
+                vec!["tools/B.java".to_owned()]
+            )]
+        );
+        assert_eq!(
+            found(&java, Some(Language::Java)),
+            [(
+                "".to_owned(),
+                Language::Java,
+                vec!["tools/B.java".to_owned()]
+            )]
+        );
+        std::fs::remove_dir_all(&java).unwrap();
     }
 ```
+
 
 In `src/main.rs`, at the end of `mod tests`:
 
@@ -4866,15 +4913,18 @@ In `src/main.rs`, at the end of `mod tests`:
             .source_sets;
         assert_eq!(source_sets, ["flavorOne", "testFlavorOne"]);
         assert!(parsed(&["--source-set", "--json"]).is_err());
+        // A name given as nothing is no name.
+        assert!(parsed(&["--source-set="]).is_err());
     }
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+
+- [x] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- languages main 2>&1 | tail -30`
 Expected: FAIL, `error[E0599]: no variant named `Kotlin` found for enum `Language``, and `detect` taking two arguments where three are given.
 
-- [ ] **Step 3: Add the two languages**
+- [x] **Step 3: Add the two languages**
 
 In `src/model/mod.rs`, export the source-set rule, which `detect` uses below:
 
@@ -4932,9 +4982,7 @@ In `impl fmt::Display for Language`: `Language::Kotlin => "kotlin",` and `Langua
             Language::TypeScript | Language::JavaScript => {
                 package_json_name(&self.root.join("package.json"))
             }
-            Language::Kotlin | Language::Java => {
-                Some(self.prefix.trim_end_matches('/').to_owned())
-            }
+            Language::Kotlin | Language::Java => Some(self.prefix.trim_end_matches('/').to_owned()),
             Language::Rust => None,
         };
         let name = declared.filter(|name| !name.is_empty());
@@ -4944,14 +4992,17 @@ In `impl fmt::Display for Language`: `Language::Kotlin => "kotlin",` and `Langua
     }
 ```
 
-- [ ] **Step 4: Find Gradle modules and their source sets**
+
+- [x] **Step 4: Find Gradle modules and their source sets**
 
 In `src/languages/detect.rs`:
 
 ```rust
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 ```
+
 
 ```rust
 /// What says a directory is a Gradle module.
@@ -5054,7 +5105,7 @@ struct Owners {
 }
 ```
 
-with `use std::collections::BTreeSet;` at the top. In `walk`, after the `package.json` line:
+In `walk`, after the `package.json` line:
 
 ```rust
         // A Gradle module: a project until a module nested in it starts.
@@ -5205,7 +5256,7 @@ fn family(name: &str) -> Option<Family> {
 }
 ```
 
-- [ ] **Step 5: Add `--source-set`**
+- [x] **Step 5: Add `--source-set`**
 
 In `src/main.rs`:
 
@@ -5298,10 +5349,12 @@ JavaScript by scip-typescript; each must be installed for its projects.
 Kotlin and Java are read by this tool itself, with no build.
 ```
 
-- [ ] **Step 6: Run the tests and commit**
+- [x] **Step 6: Run the tests and commit**
 
 Run: `cargo test --release --no-fail-fast 2>&1 | tail -30`
-Expected: PASS, except `tests/end_to_end.rs` for want of `rust-analyzer`. Do not run clippy with `-D warnings` yet: `FRONT_END_VERSION` is unused until Task 1.9.
+Expected: PASS, except `tests/end_to_end.rs` for want of `rust-analyzer`. Do not run clippy with `-D warnings` yet: the front end's items are unused until Task 1.9.
+
+The task's tests were checked by mutation. The one rule no unit test holds is `run` handing the named source sets to `detect`: the source-set test of Task 1.10 holds it.
 
 ```bash
 cargo fmt
