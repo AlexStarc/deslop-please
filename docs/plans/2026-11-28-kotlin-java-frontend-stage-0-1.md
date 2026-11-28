@@ -5512,7 +5512,7 @@ impl JvmBuild {
             }));
         }
         eprintln!(
-            "{TOOL}: indexing {} Kotlin and Java files of {} Gradle module{}",
+            "{TOOL}: indexing {} Kotlin and Java files of {} module{}",
             files.len(),
             modules,
             if modules == 1 { "" } else { "s" }
@@ -5715,6 +5715,7 @@ mod tests {
     }
 }
 ```
+
 
 
 
@@ -6408,7 +6409,7 @@ git commit -m "Write the module_cycle and clean fixtures in Kotlin and Java"
 
 **Files:** none new
 
-- [ ] **Step 1: Run everything CI runs**
+- [x] **Step 1: Run everything CI runs**
 
 ```bash
 cargo fmt --check
@@ -6421,7 +6422,7 @@ Expected: `fmt` prints nothing; clippy prints nothing; every test passes but the
 
 If clippy objects to code this plan wrote, take its suggestion. If anything else reports a Gradle module in this repository, the JVM detection found one that it should not: it must find none, since `tests/fixtures` is skipped. `tests/variants` holds Kotlin and Java files with no Gradle module of their own: `auto` leaves them alone, as no project's.
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add -A
@@ -6429,7 +6430,7 @@ git commit -m "Take clippy's word for the Kotlin and Java front end"
 git push
 ```
 
-Commit only if something changed.
+Commit only if something changed. In the execution clippy had nothing to say of the front end, `fmt` was clean, and the one change was a line's wording: the index of a run spoke of Gradle modules where a project with no Gradle file is one too. Run on its own repository with `--language kotlin`, the tool takes the repository for one loose project of the Kotlin and Java files under `tests/`, and reports it `ok`; with `auto` it finds no Gradle module there, as `tests/fixtures` is skipped.
 
 ### Task 1.12: The yardstick, and the stage's report
 
