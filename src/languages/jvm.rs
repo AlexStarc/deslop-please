@@ -162,3 +162,81 @@ fn cached(directory: &Path, files: &[File]) -> Option<(Vec<u8>, Vec<Unparsed>)> 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     std::fs::write(path, bytes).map_err(|e| Error::new(format!("{}: {e}", path.display())))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty directory of this test's own.
+    fn scratch(name: &str) -> PathBuf {
+        let at = std::env::temp_dir().join(format!("{TOOL}-jvm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        at
+    }
+
+    #[test]
+    fn a_cached_index_is_read_again_only_while_every_file_and_the_front_end_are_the_same() {
+        let cache = scratch("cache");
+        let files: Vec<File> = vec![
+            (
+                "app".to_owned(),
+                "app/src/A.kt".to_owned(),
+                "class A\n".to_owned(),
+            ),
+            // A path with a space in it.
+            (
+                "app".to_owned(),
+                "app/src/My File.java".to_owned(),
+                "class B {}\n".to_owned(),
+            ),
+        ];
+        let unparsed: Vec<Unparsed> = vec![("app/src/My File.java".to_owned(), 2)];
+        write(&cache.join("index.scip"), b"index").unwrap();
+        write(
+            &cache.join("index.stamp"),
+            stored(&files, &unparsed).as_bytes(),
+        )
+        .unwrap();
+        // The same files in another order: the stamp does not depend on it. What did not parse is read back.
+        let mut reordered = files.clone();
+        reordered.swap(0, 1);
+        assert_eq!(
+            cached(&cache, &reordered),
+            Some((b"index".to_vec(), unparsed.clone()))
+        );
+        // A file changed, one more, or two files' texts swapped: nothing is read again.
+        let mut changed = files.clone();
+        changed[0].2 = "class A2\n".to_owned();
+        assert_eq!(cached(&cache, &changed), None);
+        let mut other = files.clone();
+        other.push((
+            "app".to_owned(),
+            "app/src/C.kt".to_owned(),
+            "class C\n".to_owned(),
+        ));
+        assert_eq!(cached(&cache, &other), None);
+        let mut swapped = files.clone();
+        let (first, rest) = swapped.split_at_mut(1);
+        std::mem::swap(&mut first[0].2, &mut rest[0].2);
+        assert_eq!(cached(&cache, &swapped), None);
+        // A line of the stamp that is not `count path`, or that has no space, makes the whole of it no stamp.
+        write(
+            &cache.join("index.stamp"),
+            format!("{}errors 1\nx app/src/B.java\n", stamp(&files)).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(cached(&cache, &files), None);
+        write(
+            &cache.join("index.stamp"),
+            format!("{}errors 1\n2\n", stamp(&files)).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(cached(&cache, &files), None);
+        // A directory with no stamp in it: nothing is read again.
+        let empty = scratch("empty");
+        assert_eq!(cached(&empty, &files), None);
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(&empty).unwrap();
+    }
+}
