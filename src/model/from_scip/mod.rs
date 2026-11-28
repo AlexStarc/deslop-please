@@ -937,11 +937,14 @@ fn module_path(syntax: Syntax, symbol: &Symbol) -> Option<Vec<String>> {
     let path: Vec<String> = match syntax {
         Syntax::Python => namespaces.first()?.split('.').map(str::to_owned).collect(),
         Syntax::Script => namespaces.iter().map(|&name| name.to_owned()).collect(),
-        Syntax::Kotlin | Syntax::Java => match namespaces.first().copied() {
-            // No `package` line, or an empty one: the module's root.
-            None | Some("") => Vec::new(),
-            Some(package) => package.split('.').map(str::to_owned).collect(),
-        },
+        Syntax::Kotlin | Syntax::Java => {
+            // A package is a module as it is named: no part is a folder or a file's stem.
+            return Some(match namespaces.first().copied() {
+                // No `package` line, or an empty one: the module's root.
+                None | Some("") => Vec::new(),
+                Some(package) => package.split('.').map(str::to_owned).collect(),
+            });
+        }
     };
     Some(normal_path(syntax, path))
 }
@@ -1131,5 +1134,37 @@ mod tests {
             assert!(!is_test_file(syntax, "src/main/java/com/x/testing/T.kt"));
             assert!(!is_test_module(syntax, "test"));
         }
+    }
+
+    #[test]
+    fn a_kotlin_or_java_package_is_a_module_as_it_is_named() {
+        let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
+        let module = |syntax, text| module_path(syntax, &symbol(text)).unwrap();
+        assert_eq!(
+            module(
+                Syntax::Kotlin,
+                "deslop-jvm kotlin org.example.index 0 `org.example.index`/Table#put."
+            ),
+            ["org", "example", "index"]
+        );
+        assert_eq!(
+            module(Syntax::Java, "deslop-jvm java app 0 `index`/Table#put."),
+            ["index"]
+        );
+        assert_eq!(
+            module(
+                Syntax::Kotlin,
+                "deslop-jvm kotlin app 0 `src.tools`/Tool#run."
+            ),
+            ["src", "tools"]
+        );
+        // Python's is still normalized there: its `index` is a file's stem.
+        assert_eq!(
+            module(
+                Syntax::Python,
+                "scip-python python api 0 `app.index`/Row#name."
+            ),
+            ["app"]
+        );
     }
 }
