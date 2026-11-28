@@ -3418,7 +3418,7 @@ git commit -m "Read what a Java file declares, imports and names"
 - Create: `src/languages/tree/table.rs`
 - Modify: `src/languages/tree/mod.rs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `src/languages/tree/table.rs` with the tests only:
 
@@ -3429,7 +3429,11 @@ mod tests {
     use super::*;
 
     /// A file for the table: (module, package, [(path, kind, companion)]).
-    type Input = (&'static str, &'static str, &'static [(&'static [&'static str], Kind, bool)]);
+    type Input = (
+        &'static str,
+        &'static str,
+        &'static [(&'static [&'static str], Kind, bool)],
+    );
 
     fn table(files: &[Input]) -> Table {
         let files: Vec<(String, String, Facts)> = files
@@ -3478,7 +3482,13 @@ mod tests {
     fn named(table: &Table, resolved: &[(usize, Range)]) -> Vec<String> {
         resolved
             .iter()
-            .map(|(id, _)| format!("{}:{}", table.items[*id].module, table.items[*id].path.join("::")))
+            .map(|(id, _)| {
+                format!(
+                    "{}:{}",
+                    table.items[*id].module,
+                    table.items[*id].path.join("::")
+                )
+            })
             .collect()
     }
 
@@ -3489,17 +3499,34 @@ mod tests {
     #[test]
     fn a_name_of_the_same_package_resolves_and_two_modules_declaring_it_leave_it_alone() {
         let table = table(&[
-            ("a", "net.queue", &[(&["Stream"], Kind::Class, false), (&["listen"], Kind::Function, false)]),
+            (
+                "a",
+                "net.queue",
+                &[
+                    (&["Stream"], Kind::Class, false),
+                    (&["listen"], Kind::Function, false),
+                ],
+            ),
             ("b", "net.queue", &[(&["Stream"], Kind::Class, false)]),
         ]);
         let stream = use_(&["Stream"], &[]);
-        let same = Scope { module: "a", package: "net.queue", imports: &[] };
+        let same = Scope {
+            module: "a",
+            package: "net.queue",
+            imports: &[],
+        };
         assert_eq!(named(&table, &table.resolve(&stream, &same)), ["a:Stream"]);
         let listen = use_(&["listen"], &[]);
         assert_eq!(named(&table, &table.resolve(&listen, &same)), ["a:listen"]);
         // A star import sees both modules: two symbols, so nothing.
-        let imports = [Import::Star { target: parts("net.queue") }];
-        let other = Scope { module: "c", package: "net.app", imports: &imports };
+        let imports = [Import::Star {
+            target: parts("net.queue"),
+        }];
+        let other = Scope {
+            module: "c",
+            package: "net.app",
+            imports: &imports,
+        };
         assert!(table.resolve(&stream, &other).is_empty());
     }
 
@@ -3518,81 +3545,402 @@ mod tests {
             ],
         )]);
         let imports = [
-            Import::Named { name: "Socket".to_owned(), target: parts("net.socket.Socket") },
-            Import::Named { name: "MOST".to_owned(), target: parts("net.socket.Socket.Companion.MOST") },
+            Import::Named {
+                name: "Socket".to_owned(),
+                target: parts("net.socket.Socket"),
+            },
+            Import::Named {
+                name: "MOST".to_owned(),
+                target: parts("net.socket.Socket.Companion.MOST"),
+            },
         ];
-        let app = Scope { module: "app", package: "net.app", imports: &imports };
+        let app = Scope {
+            module: "app",
+            package: "net.app",
+            imports: &imports,
+        };
         // `Socket.MOST` and `Socket.listen()`: through the class, into its companion.
         assert_eq!(
-            named(&table, &table.resolve(&use_(&["Socket", "MOST"], &[]), &app)),
+            named(
+                &table,
+                &table.resolve(&use_(&["Socket", "MOST"], &[]), &app)
+            ),
             ["net:Socket", "net:Socket::Companion::MOST"]
         );
         assert_eq!(
-            named(&table, &table.resolve(&use_(&["Socket", "listen"], &[]), &app)),
+            named(
+                &table,
+                &table.resolve(&use_(&["Socket", "listen"], &[]), &app)
+            ),
             ["net:Socket", "net:Socket::listen"]
         );
         // `Socket.Nested.VALUE`: a type inside a type.
         assert_eq!(
-            named(&table, &table.resolve(&use_(&["Socket", "Nested", "VALUE"], &[]), &app)),
-            ["net:Socket", "net:Socket::Nested", "net:Socket::Nested::VALUE"]
+            named(
+                &table,
+                &table.resolve(&use_(&["Socket", "Nested", "VALUE"], &[]), &app)
+            ),
+            [
+                "net:Socket",
+                "net:Socket::Nested",
+                "net:Socket::Nested::VALUE"
+            ]
         );
         // The import of a member names it.
-        assert_eq!(named(&table, &table.resolve(&use_(&["MOST"], &[]), &app)), ["net:Socket::Companion::MOST"]);
+        assert_eq!(
+            named(&table, &table.resolve(&use_(&["MOST"], &[]), &app)),
+            ["net:Socket::Companion::MOST"]
+        );
         // `this.MOST` and a bare `MOST` inside `Socket` are its companion's.
-        let inside = Scope { module: "net", package: "net.socket", imports: &[] };
+        let inside = Scope {
+            module: "net",
+            package: "net.socket",
+            imports: &[],
+        };
         let mut own = use_(&["MOST"], &["Socket"]);
         own.member = true;
-        assert_eq!(named(&table, &table.resolve(&own, &inside)), ["net:Socket::Companion::MOST"]);
-        assert_eq!(named(&table, &table.resolve(&use_(&["MOST"], &["Socket"]), &inside)), ["net:Socket::Companion::MOST"]);
+        assert_eq!(
+            named(&table, &table.resolve(&own, &inside)),
+            ["net:Socket::Companion::MOST"]
+        );
+        assert_eq!(
+            named(
+                &table,
+                &table.resolve(&use_(&["MOST"], &["Socket"]), &inside)
+            ),
+            ["net:Socket::Companion::MOST"]
+        );
     }
 
     #[test]
     fn an_alias_gives_its_new_name_and_two_candidates_resolve_nothing() {
         let table = table(&[
-            ("net", "net.log", &[(&["Log"], Kind::Class, false), (&["Logger"], Kind::Class, false)]),
+            (
+                "net",
+                "net.log",
+                &[
+                    (&["Log"], Kind::Class, false),
+                    (&["Logger"], Kind::Class, false),
+                ],
+            ),
             ("net", "net.util", &[(&["Log"], Kind::Class, false)]),
         ]);
         let imports = [
-            Import::Named { name: "L".to_owned(), target: parts("net.log.Log") },
-            Import::Star { target: parts("net.util") },
+            Import::Named {
+                name: "L".to_owned(),
+                target: parts("net.log.Log"),
+            },
+            Import::Star {
+                target: parts("net.util"),
+            },
         ];
-        let scope = Scope { module: "net", package: "net.app", imports: &imports };
-        assert_eq!(named(&table, &table.resolve(&use_(&["L"], &[]), &scope)), ["net:Log"]);
+        let scope = Scope {
+            module: "net",
+            package: "net.app",
+            imports: &imports,
+        };
+        assert_eq!(
+            named(&table, &table.resolve(&use_(&["L"], &[]), &scope)),
+            ["net:Log"]
+        );
         // An explicit import does not silence a star import's name: two candidates.
-        let both = [Import::Named { name: "Log".to_owned(), target: parts("net.log.Log") }, imports[1].clone()];
-        let scope = Scope { module: "net", package: "net.app", imports: &both };
+        let both = [
+            Import::Named {
+                name: "Log".to_owned(),
+                target: parts("net.log.Log"),
+            },
+            imports[1].clone(),
+        ];
+        let scope = Scope {
+            module: "net",
+            package: "net.app",
+            imports: &both,
+        };
         assert!(table.resolve(&use_(&["Log"], &[]), &scope).is_empty());
+        // The star import alone gives the one `Log` of the package it names.
+        let star = [imports[1].clone()];
+        let scope = Scope {
+            module: "net",
+            package: "net.app",
+            imports: &star,
+        };
+        assert_eq!(
+            named(&table, &table.resolve(&use_(&["Log"], &[]), &scope)),
+            ["net:Log"]
+        );
     }
 
     #[test]
     fn a_fully_qualified_name_resolves_when_its_first_name_is_a_packages() {
         let table = table(&[("net", "net.queue", &[(&["Stream"], Kind::Class, false)])]);
-        let scope = Scope { module: "app", package: "net.app", imports: &[] };
-        assert_eq!(named(&table, &table.resolve(&use_(&["net", "queue", "Stream"], &[]), &scope)), ["net:Stream"]);
+        let scope = Scope {
+            module: "app",
+            package: "net.app",
+            imports: &[],
+        };
+        assert_eq!(
+            named(
+                &table,
+                &table.resolve(&use_(&["net", "queue", "Stream"], &[]), &scope)
+            ),
+            ["net:Stream"]
+        );
         // `Stream.run`: `Stream` is no package, so the whole is no fully qualified name.
-        assert!(table.resolve(&use_(&["Stream", "run"], &[]), &scope).is_empty());
+        assert!(
+            table
+                .resolve(&use_(&["Stream", "run"], &[]), &scope)
+                .is_empty()
+        );
     }
 
     #[test]
     fn overloads_share_one_symbol() {
-        let table = table(&[
-            ("net", "net.queue", &[(&["push"], Kind::Function, false), (&["push"], Kind::Function, false)]),
-        ]);
-        let scope = Scope { module: "net", package: "net.queue", imports: &[] };
-        assert_eq!(named(&table, &table.resolve(&use_(&["push"], &[]), &scope)), ["net:push"]);
+        let table = table(&[(
+            "net",
+            "net.queue",
+            &[
+                (&["push"], Kind::Function, false),
+                (&["push"], Kind::Function, false),
+            ],
+        )]);
+        let scope = Scope {
+            module: "net",
+            package: "net.queue",
+            imports: &[],
+        };
+        assert_eq!(
+            named(&table, &table.resolve(&use_(&["push"], &[]), &scope)),
+            ["net:push"]
+        );
         assert_eq!(table.items.len(), 2);
         assert_eq!(table.symbol(0), table.symbol(1));
-        assert_eq!(table.symbol(0), "deslop-jvm kotlin net 0 `net.queue`/`push`().");
+        assert_eq!(
+            table.symbol(0),
+            "deslop-jvm kotlin net 0 `net.queue`/`push`()."
+        );
+    }
+
+    #[test]
+    fn a_member_written_after_this_is_looked_for_among_its_types_members_only() {
+        let table = table(&[
+            (
+                "net",
+                "net.socket",
+                &[
+                    (&["Socket"], Kind::Class, false),
+                    (&["close"], Kind::Function, false),
+                ],
+            ),
+            ("net", "net.log", &[(&["Log"], Kind::Class, false)]),
+        ]);
+        let imports = [Import::Named {
+            name: "Log".to_owned(),
+            target: parts("net.log.Log"),
+        }];
+        let inside = Scope {
+            module: "net",
+            package: "net.socket",
+            imports: &imports,
+        };
+        // A bare `close` inside `Socket` is the function of its package: `Socket` declares no such member.
+        assert_eq!(
+            named(
+                &table,
+                &table.resolve(&use_(&["close"], &["Socket"]), &inside)
+            ),
+            ["net:close"]
+        );
+        // `this.close` is a member of `Socket` or nothing, and `this.Log` is never an import's name.
+        let mut own = use_(&["close"], &["Socket"]);
+        own.member = true;
+        assert!(
+            table.resolve(&own, &inside).is_empty(),
+            "{:?}",
+            named(&table, &table.resolve(&own, &inside))
+        );
+        let mut wrong = use_(&["Log"], &["Socket"]);
+        wrong.member = true;
+        assert!(
+            table.resolve(&wrong, &inside).is_empty(),
+            "{:?}",
+            named(&table, &table.resolve(&wrong, &inside))
+        );
+    }
+
+    #[test]
+    fn a_star_import_of_a_type_gives_its_members_and_a_path_ends_where_nothing_fits() {
+        let table = table(&[(
+            "net",
+            "net.socket",
+            &[
+                (&["Socket"], Kind::Class, false),
+                (&["Socket", "Companion"], Kind::Class, true),
+                (&["Socket", "Companion", "MOST"], Kind::Constant, false),
+                (&["Socket", "listen"], Kind::StaticMethod, false),
+            ],
+        )]);
+        // The type is imported by its name, and its members by the star: the star alone does not name the type.
+        let imports = [
+            Import::Named {
+                name: "Socket".to_owned(),
+                target: parts("net.socket.Socket"),
+            },
+            Import::Star {
+                target: parts("net.socket.Socket"),
+            },
+        ];
+        let app = Scope {
+            module: "app",
+            package: "net.app",
+            imports: &imports,
+        };
+        assert_eq!(
+            named(&table, &table.resolve(&use_(&["MOST"], &[]), &app)),
+            ["net:Socket::Companion::MOST"]
+        );
+        assert_eq!(
+            named(&table, &table.resolve(&use_(&["listen"], &[]), &app)),
+            ["net:Socket::listen"]
+        );
+        // `Socket.missing`: `Socket` is read, and the path ends where nothing fits.
+        assert_eq!(
+            named(
+                &table,
+                &table.resolve(&use_(&["Socket", "missing"], &[]), &app)
+            ),
+            ["net:Socket"]
+        );
+    }
+
+    #[test]
+    fn each_name_of_a_resolved_path_keeps_where_it_is_written_and_symbols_are_as_the_decoder_reads_them()
+     {
+        let table = table(&[(
+            "net",
+            "net.socket",
+            &[
+                (&["Socket"], Kind::Class, false),
+                (&["Socket", "Companion"], Kind::Class, true),
+                (&["Socket", "Companion", "MOST"], Kind::Constant, false),
+                (&["Socket", "listen"], Kind::StaticMethod, false),
+                (&["State"], Kind::Enum, false),
+                (&["State", "IDLE"], Kind::EnumMember, false),
+            ],
+        )]);
+        let imports = [Import::Named {
+            name: "Socket".to_owned(),
+            target: parts("net.socket.Socket"),
+        }];
+        let app = Scope {
+            module: "app",
+            package: "net.app",
+            imports: &imports,
+        };
+        let written = |resolved: &[(usize, Range)]| {
+            resolved
+                .iter()
+                .map(|(id, range)| (table.items[*id].path.join("::"), *range))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            written(&table.resolve(&use_(&["Socket", "MOST"], &[]), &app)),
+            [
+                ("Socket".to_owned(), [0, 0, 0, 1]),
+                ("Socket::Companion::MOST".to_owned(), [1, 0, 1, 1])
+            ]
+        );
+        // A name written from its package is one reference, to what the whole of it names.
+        assert_eq!(
+            written(&table.resolve(&use_(&["net", "socket", "State", "IDLE"], &[]), &app)),
+            [("State::IDLE".to_owned(), [3, 0, 3, 1])]
+        );
+        let symbols: Vec<String> = (0..table.items.len()).map(|id| table.symbol(id)).collect();
+        assert_eq!(
+            symbols,
+            [
+                "deslop-jvm kotlin net 0 `net.socket`/Socket#",
+                "deslop-jvm kotlin net 0 `net.socket`/Socket#Companion#",
+                "deslop-jvm kotlin net 0 `net.socket`/Socket#Companion#MOST.",
+                "deslop-jvm kotlin net 0 `net.socket`/Socket#`listen`().",
+                "deslop-jvm kotlin net 0 `net.socket`/State#",
+                "deslop-jvm kotlin net 0 `net.socket`/State#IDLE.",
+            ]
+        );
+        // What the index writes for a declaration is the symbol of the item it declares.
+        assert_eq!(
+            table.declared(
+                "kotlin",
+                "net",
+                "net.socket",
+                &parts("Socket.Companion.MOST"),
+                Kind::Constant
+            ),
+            symbols[2]
+        );
+        assert_eq!(
+            table.declared(
+                "kotlin",
+                "net",
+                "net.socket",
+                &parts("State.IDLE"),
+                Kind::EnumMember
+            ),
+            symbols[5]
+        );
+        let read = crate::scip::Symbol::parse(&symbols[3]).unwrap().unwrap();
+        assert_eq!(read.item_name(), "Socket::listen");
+    }
+
+    #[test]
+    fn the_same_names_in_a_kotlin_file_and_in_a_java_file_are_two_symbols() {
+        let facts = |paths: &[&[&str]]| Facts {
+            declarations: paths
+                .iter()
+                .map(|path| Declaration {
+                    path: path.iter().map(|name| name.to_string()).collect(),
+                    kind: Kind::Class,
+                    name: [0, 0, 0, 0],
+                    whole: [0, 0, 0, 0],
+                    companion: false,
+                })
+                .collect(),
+            ..Facts::default()
+        };
+        let (kotlin, java) = (facts(&[&["Stream"]]), facts(&[&["Stream"]]));
+        let files = [
+            Declared {
+                module: "net",
+                language: "kotlin",
+                package: "net.queue",
+                facts: &kotlin,
+            },
+            Declared {
+                module: "net",
+                language: "java",
+                package: "net.queue",
+                facts: &java,
+            },
+        ];
+        let table = Table::new(&files);
+        let scope = Scope {
+            module: "net",
+            package: "net.queue",
+            imports: &[],
+        };
+        // Two languages of one package: the same name fits two symbols, so nothing.
+        assert!(table.resolve(&use_(&["Stream"], &[]), &scope).is_empty());
+        assert_ne!(table.symbol(0), table.symbol(1));
     }
 }
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+
+- [x] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- tree::table 2>&1 | tail -15`
 Expected: `0 passed; 0 failed` for that filter: the file is not part of the crate yet.
 
-- [ ] **Step 3: Write the table and the resolver**
+- [x] **Step 3: Write the table and the resolver**
 
 Add `mod table;` under `mod kotlin;` in `src/languages/tree/mod.rs`. Above the tests in `src/languages/tree/table.rs`:
 
@@ -3652,9 +4000,13 @@ impl Table {
     pub fn new(files: &[Declared<'_>]) -> Table {
         let mut table = Table::default();
         for file in files {
-            table
-                .roots
-                .insert(file.package.split('.').next().unwrap_or_default().to_owned());
+            table.roots.insert(
+                file.package
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
             for declaration in &file.facts.declarations {
                 let Some((name, owners)) = declaration.path.split_last() else {
                     continue;
@@ -3671,12 +4023,20 @@ impl Table {
                 if owners.is_empty() {
                     table.top.entry(name.clone()).or_default().push(id);
                 } else {
-                    table.members.entry((owner.clone(), name.clone())).or_default().push(id);
+                    table
+                        .members
+                        .entry((owner.clone(), name.clone()))
+                        .or_default()
+                        .push(id);
                 }
                 if declaration.companion {
                     table.companions.insert(owner, table.items[id].fqn());
                 }
-                table.by_fqn.entry(table.items[id].fqn()).or_default().push(id);
+                table
+                    .by_fqn
+                    .entry(table.items[id].fqn())
+                    .or_default()
+                    .push(id);
             }
         }
         table
@@ -3709,12 +4069,12 @@ impl Table {
     fn distinct(&self, candidates: &[usize]) -> Vec<usize> {
         let mut found: Vec<usize> = Vec::new();
         for &id in candidates {
-            let same = found
-                .iter()
-                .any(|&seen| self.items[seen].package == self.items[id].package
+            let same = found.iter().any(|&seen| {
+                self.items[seen].package == self.items[id].package
                     && self.items[seen].module == self.items[id].module
                     && self.items[seen].language == self.items[id].language
-                    && self.items[seen].path == self.items[id].path);
+                    && self.items[seen].path == self.items[id].path
+            });
             if !same {
                 found.push(id);
             }
@@ -3742,38 +4102,49 @@ impl Table {
             let owner = qualified(scope.package, &use_.enclosing[..=at]);
             candidates.extend(self.members_of(&owner, name));
         }
-        // The explicit imports.
-        for import in scope.imports {
-            if let Import::Named { name: imported, target } = import
-                && imported == name
-            {
-                candidates.extend(self.find(&target.join(".")));
-            }
-        }
-        // The names of the same package, in the same module.
-        if let Some(same) = self.top.get(name) {
-            candidates.extend(
-                same.iter()
-                    .filter(|&&id| {
-                        self.items[id].package == scope.package && self.items[id].module == scope.module
-                    })
-                    .copied(),
-            );
-        }
-        // The star imports: a package's names, or a type's members.
-        for import in scope.imports {
-            let Import::Star { target } = import else {
-                continue;
-            };
-            let written = target.join(".");
-            if let Some(types) = self.by_fqn.get(&written) {
-                for &type_ in types {
-                    candidates.extend(self.members_of(&self.items[type_].fqn(), name));
+        // `this.x` is a member of the class it is written in, never an import's
+        // or a package's name: for it the members above are all there is.
+        if !use_.member {
+            // The explicit imports.
+            for import in scope.imports {
+                if let Import::Named {
+                    name: imported,
+                    target,
+                } = import
+                    && imported == name
+                {
+                    candidates.extend(self.find(&target.join(".")));
                 }
-            } else if let Some(found) = self.top.get(name) {
+            }
+            // The names of the same package, in the same module.
+            if let Some(same) = self.top.get(name) {
                 candidates.extend(
-                    found.iter().filter(|&&id| self.items[id].package == written).copied(),
+                    same.iter()
+                        .filter(|&&id| {
+                            self.items[id].package == scope.package
+                                && self.items[id].module == scope.module
+                        })
+                        .copied(),
                 );
+            }
+            // The star imports: a package's names, or a type's members.
+            for import in scope.imports {
+                let Import::Star { target } = import else {
+                    continue;
+                };
+                let written = target.join(".");
+                if let Some(types) = self.by_fqn.get(&written) {
+                    for &type_ in types {
+                        candidates.extend(self.members_of(&self.items[type_].fqn(), name));
+                    }
+                } else if let Some(found) = self.top.get(name) {
+                    candidates.extend(
+                        found
+                            .iter()
+                            .filter(|&&id| self.items[id].package == written)
+                            .copied(),
+                    );
+                }
             }
         }
         let candidates = self.distinct(&candidates);
@@ -3804,7 +4175,13 @@ impl Table {
         let key = (owner.to_owned(), name.to_owned());
         let mut found = self.members.get(&key).cloned().unwrap_or_default();
         if let Some(companion) = self.companions.get(owner) {
-            found.extend(self.members.get(&(companion.clone(), name.to_owned())).into_iter().flatten().copied());
+            found.extend(
+                self.members
+                    .get(&(companion.clone(), name.to_owned()))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
         }
         found
     }
@@ -3836,13 +4213,19 @@ fn qualified(package: &str, path: &[String]) -> String {
 /// reads: the package in backticks, a type ending in `#`, a function in
 /// `` `name`() ``, and a field or a constant ending in `.`.
 pub fn symbol(item: &Item) -> String {
-    let mut text = format!("deslop-jvm {} {} 0 `{}`/", item.language, item.module, item.package);
+    let mut text = format!(
+        "deslop-jvm {} {} 0 `{}`/",
+        item.language, item.module, item.package
+    );
     let last = item.path.len().saturating_sub(1);
     for (at, name) in item.path.iter().enumerate() {
         if at < last || item.kind.is_type() {
             text.push_str(&descriptor(name));
             text.push('#');
-        } else if matches!(item.kind, Kind::Method | Kind::StaticMethod | Kind::Constructor | Kind::Function) {
+        } else if matches!(
+            item.kind,
+            Kind::Method | Kind::StaticMethod | Kind::Constructor | Kind::Function
+        ) {
             text.push_str(&format!("`{}`().", name.replace('`', "``")));
         } else {
             text.push_str(&descriptor(name));
@@ -3855,7 +4238,9 @@ pub fn symbol(item: &Item) -> String {
 /// A descriptor's name: as written when it is a plain name, in backticks otherwise.
 fn descriptor(name: &str) -> String {
     let plain = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '+' | '-'));
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '+' | '-'));
     if plain {
         name.to_owned()
     } else {
@@ -3864,12 +4249,15 @@ fn descriptor(name: &str) -> String {
 }
 ```
 
-- [ ] **Step 4: Run the tests**
+
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --release -- tree::table 2>&1 | tail -30`
-Expected: PASS, five tests.
+Expected: PASS, nine tests.
 
-- [ ] **Step 5: Commit**
+The table's tests were checked by mutation as the walkers'. One rule was added to the resolver in the execution, since the spec says a name written after `this.` is a member of the class: such a use is looked for among the members of the types it is written in, and never among the imports or the names of the package. Without it `this.close()` resolved to a function `close` of the package.
+
+- [x] **Step 5: Commit**
 
 ```bash
 cargo fmt
