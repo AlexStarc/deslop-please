@@ -1843,7 +1843,7 @@ Kotlin's default imports (`kotlin.*`, `kotlin.collections.*` and the rest) are n
 - Modify: `src/languages/tree/mod.rs`
 - Create: `src/languages/tree/kotlin.rs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `src/languages/tree/mod.rs`:
 
@@ -1898,6 +1898,8 @@ mod tests {
     fn a_file_declares_its_types_methods_constants_and_enum_entries() {
         let facts = facts("package net.queue\n\nconst val MOST = 16\n\nenum class State { IDLE, PAID }\n\nclass Queue(private val limit: Int) {\n    companion object {\n        fun of(limit: Int): Queue = Queue(limit)\n    }\n\n    constructor() : this(0)\n\n    fun push(task: Int): Boolean = task < limit\n}\n\nfun listen(limit: Int): Queue = Queue.of(limit)\n");
         assert_eq!(facts.package.as_ref().map(|(name, _)| name.as_str()), Some("net.queue"));
+        // Where the package's name is written.
+        assert_eq!(facts.package.as_ref().map(|(_, range)| *range), Some([0, 8, 0, 17]));
         assert_eq!(facts.errors, 0);
         assert_eq!(
             declared(&facts),
@@ -1915,13 +1917,21 @@ mod tests {
             ]
         );
         assert!(facts.declarations[5].companion);
+        // Where a name is written, and the whole declaration: `const val MOST = 16` is line 2.
+        let most = &facts.declarations[0];
+        assert_eq!((most.name, most.whole), ([2, 10, 2, 14], [2, 0, 2, 19]));
+        // A declaration over lines, from its keyword to its brace; and a method with a body of one line.
+        let companion = &facts.declarations[5];
+        assert_eq!((companion.name, companion.whole), ([7, 4, 7, 13], [7, 4, 9, 5]));
+        let push = &facts.declarations[8];
+        assert_eq!((push.name, push.whole), ([13, 8, 13, 12], [13, 4, 13, 47]));
     }
 
     #[test]
     fn names_are_uses_and_declarations_are_not() {
-        let facts = facts("package net.app\n\nimport net.queue.Queue\nimport net.util.*\nimport net.log.Log as L\n\nclass App(val queue: Queue) {\n    fun run(task: Int) {\n        val copy = queue\n        Config(size = 1)\n        L.info(task)\n        State.IDLE\n        this.hashCode()\n        Queue::class\n        emptyList<String>()\n    }\n}\n");
-        // `size`, the name of an argument, is no use.
-        assert_eq!(names(&facts), ["Queue", "Config", "L.info", "State.IDLE", "hashCode", "Queue", "emptyList"]);
+        let facts = facts("package net.app\n\nimport net.queue.Queue\nimport net.util.*\nimport net.log.Log as L\n\nclass App(val queue: Queue) {\n    fun run(task: Int) {\n        val copy = queue\n        Config(size = 1)\n        L.info(task)\n        State.IDLE\n        this.hashCode()\n        Queue::class\n        emptyList<String>()\n        runtime.Limit.MAX\n    }\n}\n");
+        // `size`, the name of an argument, is no use. A navigation of two steps is one use.
+        assert_eq!(names(&facts), ["Queue", "Config", "L.info", "State.IDLE", "hashCode", "Queue", "emptyList", "runtime.Limit.MAX"]);
         assert_eq!(
             facts.imports,
             [
@@ -1930,6 +1940,15 @@ mod tests {
                 Import::Named { name: "L".to_owned(), target: parts("net.log.Log") },
             ]
         );
+        // Where a used name is written, in which types, and that it is no member: `Config` is on line 9.
+        let config = &facts.uses[1];
+        assert_eq!(config.path, [("Config".to_owned(), [9, 8, 9, 14])]);
+        assert!(!config.member);
+        assert_eq!(config.enclosing, ["App"]);
+        // `this.hashCode()`: a member of the class it is written in.
+        let own = facts.uses.iter().find(|use_| use_.path[0].0 == "hashCode").unwrap();
+        assert!(own.member);
+        assert_eq!(own.enclosing, ["App"]);
     }
 
     #[test]
@@ -1948,18 +1967,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_const_is_declared_and_no_other_property_is() {
+        let facts = facts("package p\n\nval version = 1\nconst val MOST = 16\n\nclass Holder {\n    companion object {\n        const val LEAST = 1\n        const val NAME = \"a\" + \"b\"\n    }\n\n    val limit = 16\n}\n");
+        // A const of a class is declared only when its value is one literal.
+        assert_eq!(
+            declared(&facts),
+            [
+                ("MOST".to_owned(), Kind::Constant),
+                ("Holder".to_owned(), Kind::Class),
+                ("Holder::Companion".to_owned(), Kind::Class),
+                ("Holder::Companion::LEAST".to_owned(), Kind::Constant),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_type_alias_name_a_type_parameter_a_caught_error_and_a_lambda_s_parameter_name_no_item() {
+        let facts = facts("package p\n\ntypealias Table<K, V> = Map<K, V>\n\nval plain = listOf(1).map { item -> item.toString() }\n\nval safe = try {\n    load()\n} catch (e: Exception) {\n    e.message\n}\n\nclass Holder {\n    init {\n        try {\n            start()\n        } catch (e: Exception) {\n            e.message\n        }\n    }\n}\n\nfun run() {\n    try {\n        close()\n    } catch (e: Exception) {\n        e.message\n    }\n}\n");
+        // A lambda, a `try` or an `init` block outside every function keeps the names of its own.
+        assert_eq!(names(&facts), ["Map", "K", "V", "listOf", "load", "Exception", "start", "Exception", "close", "Exception"]);
+    }
+
+    #[test]
+    fn a_member_of_a_call_or_of_super_is_left_alone_and_its_base_is_read() {
+        let facts = facts("fun g() {\n    val one = foo().bar\n    val two = super.toString()\n    val three = this@Outer.method()\n    val four = p?.q.c\n}\n");
+        assert_eq!(names(&facts), ["foo", "method", "p.q.c"]);
+    }
+
     fn parts(dotted: &str) -> Vec<String> {
         dotted.split('.').map(str::to_owned).collect()
     }
 }
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- tree::tests 2>&1 | tail -15`
-Expected: FAIL, `error[E0425]: cannot find type `Lines` in this scope`. The Kotlin tests are not compiled yet: `kotlin.rs` is not part of the crate until Step 5.
+Expected: FAIL, `cannot find type `Lines``. The Kotlin tests are not compiled yet: `kotlin.rs` is not part of the crate until Step 5.
 
-- [ ] **Step 3: Write the facts and the line table**
+- [x] **Step 3: Write the facts and the line table**
 
 In `src/languages/tree/mod.rs`, under `mod scip;`:
 
@@ -2097,12 +2144,12 @@ impl<'a> Lines<'a> {
 }
 ```
 
-- [ ] **Step 4: Run the line table's test**
+- [x] **Step 4: Run the line table's test**
 
 Run: `cargo test --release -- tree::tests 2>&1 | tail -15`
 Expected: PASS, one test.
 
-- [ ] **Step 5: Write the Kotlin walker**
+- [x] **Step 5: Write the Kotlin walker**
 
 Add `mod kotlin;` under `mod scip;` in `src/languages/tree/mod.rs`. Above the tests in `src/languages/tree/kotlin.rs`:
 
@@ -2294,6 +2341,8 @@ impl<'text, 'lines> Walker<'text, 'lines> {
                 let locals = self.locals_in(node);
                 self.scope(node, locals);
             }
+            // An `init { .. }` block: statements of a class's body, with locals of their own.
+            "anonymous_initializer" => self.scope(node, self.locals_in(node)),
             _ => self.children(node),
         }
     }
@@ -2411,8 +2460,9 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             }
         }
         // The names are no uses, which `variable_declaration` sees to. The
-        // type, the first value, the delegate and the accessors are visited.
-        self.children(node);
+        // type, the first value, the delegate and the accessors are visited,
+        // inside a scope that holds the locals of its value.
+        self.scope(node, self.locals_in(node));
     }
 
     /// Whether the value of the declaration at `node` is one literal: `16`, `"a"`, `true`.
@@ -2532,14 +2582,16 @@ impl<'text, 'lines> Walker<'text, 'lines> {
 }
 ```
 
-- [ ] **Step 6: Run the tests**
+- [x] **Step 6: Run the tests**
 
 Run: `cargo test --release -- tree:: 2>&1 | tail -30`
-Expected: PASS, five tests.
+Expected: PASS, eight tests: the writer's, the line table's and the walker's six.
+
+The walker's tests are the plan's and were checked by mutation: each rule above has an assertion that fails without it. The `catch_block` arm of `visit` is the one exception: every construct that can hold a `try` now opens a scope whose locals hold the caught name, so that arm changes nothing a test can see. It stays because it is right where no scope is opened, in the body of a getter or a setter.
 
 If a test on names or declarations fails, the tree differs from what the walker expects. Print it: add `eprintln!("{}", tree.root_node().to_sexp())` at the top of `read`, run `cargo test --release -- tree::kotlin -- --nocapture 2>&1 | grep -A40 '^$'`, and compare with `src/node-types.json` of `tree-sitter-kotlin-ng` under `~/.cargo/registry/src/*/`. Fix the node kinds in `visit` and the functions it calls, then remove the `eprintln!`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 cargo fmt
@@ -5369,6 +5421,7 @@ Known limits of the text reader, which stage 1's result does not depend on. Late
 - A Kotlin function with an expression body (`fun size() = items.size`) has no body for `body`, so such an accessor is not recognized. Stage 2 decides whether `body` reads `=`, or the walker supplies the body.
 - Java writes a field's type before its name (`private int head;`), which `declared` does not read; `JVM_SCALARS` serves Kotlin's `size: Int`. Stage 3, with fields.
 - A Kotlin raw string that ends in a backslash before its closing quotes, and an `import` continued on its next line, are read wrong. Both are rare.
+- The body of a getter or a setter opens no scope of locals (Tasks 1.4 and 1.5): a name declared there is read as a use. The resolver leaves it alone, so it makes no edge.
 - Three `unreachable!` arms are kept right by the guard above them, in `file_module_path`, `is_test_file` and `is_test_module`.
 - `mark_methods`'s arm for the two languages has no unit test of its own: no test of this plan builds a model from a hand-made index.
 - The line of `build` that lets a document choose its own syntax (Task 1.2) changes nothing yet: every arm of the text reader groups Kotlin with Java, so no test can see the line removed. The spec asks for it, and it first shows when an arm tells the two languages apart, in stage 3 with Java field types; the test for it belongs there.
