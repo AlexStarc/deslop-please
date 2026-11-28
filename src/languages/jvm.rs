@@ -118,8 +118,8 @@ fn cache_dir(start: &Path, source_sets: &[String]) -> PathBuf {
         .join(format!("{:016x}", hasher.finish()))
 }
 
-/// What the index is built from: the front end's version and every file's
-/// path and hash.
+/// What the index is built from: the front end's version, the build of the
+/// program that runs, and every file's path and hash.
 fn stamp(files: &[File]) -> String {
     let mut lines: Vec<String> = files
         .iter()
@@ -130,7 +130,25 @@ fn stamp(files: &[File]) -> String {
         })
         .collect();
     lines.sort();
-    format!("{}\n{}\n", tree::FRONT_END_VERSION, lines.join("\n"))
+    format!(
+        "{}\n{}\n{}\n",
+        tree::FRONT_END_VERSION,
+        build(),
+        lines.join("\n")
+    )
+}
+
+/// The running program's build, by when it was last written and how long it
+/// is: a rebuilt front end never reads an old index, whichever version it
+/// says. Nothing, where the program cannot be known.
+fn build() -> String {
+    let Some(program) = std::env::current_exe().ok() else {
+        return String::new();
+    };
+    let Ok(written) = std::fs::metadata(&program) else {
+        return String::new();
+    };
+    format!("{:?} {}", written.modified().ok(), written.len())
 }
 
 /// What is written to the stamp file: the stamp, then the files that did not
