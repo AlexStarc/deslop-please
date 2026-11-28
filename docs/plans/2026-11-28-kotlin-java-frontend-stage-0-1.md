@@ -1882,7 +1882,13 @@ mod tests {
         facts
             .uses
             .iter()
-            .map(|use_| use_.path.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("."))
+            .map(|use_| {
+                use_.path
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
             .collect()
     }
 
@@ -1896,10 +1902,18 @@ mod tests {
 
     #[test]
     fn a_file_declares_its_types_methods_constants_and_enum_entries() {
-        let facts = facts("package net.queue\n\nconst val MOST = 16\n\nenum class State { IDLE, PAID }\n\nclass Queue(private val limit: Int) {\n    companion object {\n        fun of(limit: Int): Queue = Queue(limit)\n    }\n\n    constructor() : this(0)\n\n    fun push(task: Int): Boolean = task < limit\n}\n\nfun listen(limit: Int): Queue = Queue.of(limit)\n");
-        assert_eq!(facts.package.as_ref().map(|(name, _)| name.as_str()), Some("net.queue"));
+        let facts = facts(
+            "package net.queue\n\nconst val MOST = 16\n\nenum class State { IDLE, PAID }\n\nclass Queue(private val limit: Int) {\n    companion object {\n        fun of(limit: Int): Queue = Queue(limit)\n    }\n\n    constructor() : this(0)\n\n    fun push(task: Int): Boolean = task < limit\n}\n\nfun listen(limit: Int): Queue = Queue.of(limit)\n",
+        );
+        assert_eq!(
+            facts.package.as_ref().map(|(name, _)| name.as_str()),
+            Some("net.queue")
+        );
         // Where the package's name is written.
-        assert_eq!(facts.package.as_ref().map(|(_, range)| *range), Some([0, 8, 0, 17]));
+        assert_eq!(
+            facts.package.as_ref().map(|(_, range)| *range),
+            Some([0, 8, 0, 17])
+        );
         assert_eq!(facts.errors, 0);
         assert_eq!(
             declared(&facts),
@@ -1922,22 +1936,47 @@ mod tests {
         assert_eq!((most.name, most.whole), ([2, 10, 2, 14], [2, 0, 2, 19]));
         // A declaration over lines, from its keyword to its brace; and a method with a body of one line.
         let companion = &facts.declarations[5];
-        assert_eq!((companion.name, companion.whole), ([7, 4, 7, 13], [7, 4, 9, 5]));
+        assert_eq!(
+            (companion.name, companion.whole),
+            ([7, 4, 7, 13], [7, 4, 9, 5])
+        );
         let push = &facts.declarations[8];
         assert_eq!((push.name, push.whole), ([13, 8, 13, 12], [13, 4, 13, 47]));
     }
 
     #[test]
     fn names_are_uses_and_declarations_are_not() {
-        let facts = facts("package net.app\n\nimport net.queue.Queue\nimport net.util.*\nimport net.log.Log as L\n\nclass App(val queue: Queue) {\n    fun run(task: Int) {\n        val copy = queue\n        Config(size = 1)\n        L.info(task)\n        State.IDLE\n        this.hashCode()\n        Queue::class\n        emptyList<String>()\n        runtime.Limit.MAX\n    }\n}\n");
+        let facts = facts(
+            "package net.app\n\nimport net.queue.Queue\nimport net.util.*\nimport net.log.Log as L\n\nclass App(val queue: Queue) {\n    fun run(task: Int) {\n        val copy = queue\n        Config(size = 1)\n        L.info(task)\n        State.IDLE\n        this.hashCode()\n        Queue::class\n        emptyList<String>()\n        runtime.Limit.MAX\n    }\n}\n",
+        );
         // `size`, the name of an argument, is no use. A navigation of two steps is one use.
-        assert_eq!(names(&facts), ["Queue", "Config", "L.info", "State.IDLE", "hashCode", "Queue", "emptyList", "runtime.Limit.MAX"]);
+        assert_eq!(
+            names(&facts),
+            [
+                "Queue",
+                "Config",
+                "L.info",
+                "State.IDLE",
+                "hashCode",
+                "Queue",
+                "emptyList",
+                "runtime.Limit.MAX"
+            ]
+        );
         assert_eq!(
             facts.imports,
             [
-                Import::Named { name: "Queue".to_owned(), target: parts("net.queue.Queue") },
-                Import::Star { target: parts("net.util") },
-                Import::Named { name: "L".to_owned(), target: parts("net.log.Log") },
+                Import::Named {
+                    name: "Queue".to_owned(),
+                    target: parts("net.queue.Queue")
+                },
+                Import::Star {
+                    target: parts("net.util")
+                },
+                Import::Named {
+                    name: "L".to_owned(),
+                    target: parts("net.log.Log")
+                },
             ]
         );
         // Where a used name is written, in which types, and that it is no member: `Config` is on line 9.
@@ -1946,30 +1985,42 @@ mod tests {
         assert!(!config.member);
         assert_eq!(config.enclosing, ["App"]);
         // `this.hashCode()`: a member of the class it is written in.
-        let own = facts.uses.iter().find(|use_| use_.path[0].0 == "hashCode").unwrap();
+        let own = facts
+            .uses
+            .iter()
+            .find(|use_| use_.path[0].0 == "hashCode")
+            .unwrap();
         assert!(own.member);
         assert_eq!(own.enclosing, ["App"]);
     }
 
     #[test]
     fn parameters_and_local_variables_are_not_uses() {
-        let facts = facts("package p\n\nfun f(limit: Int): Int {\n    val room = limit < 10\n    list.forEach { item -> feed(item) }\n    list.map { it + 1 }\n    return room\n}\n");
+        let facts = facts(
+            "package p\n\nfun f(limit: Int): Int {\n    val room = limit < 10\n    list.forEach { item -> feed(item) }\n    list.map { it + 1 }\n    return room\n}\n",
+        );
         assert_eq!(names(&facts), ["list.forEach", "feed", "list.map"]);
     }
 
     #[test]
     fn a_file_that_does_not_parse_still_gives_what_did() {
-        let facts = facts("package p\n\nclass Broken {\n    val x: Int = ;\n    fun ok(): Int = 1\n}\n");
+        let facts =
+            facts("package p\n\nclass Broken {\n    val x: Int = ;\n    fun ok(): Int = 1\n}\n");
         assert!(facts.errors >= 1, "{}", facts.errors);
         assert_eq!(
             declared(&facts),
-            [("Broken".to_owned(), Kind::Class), ("Broken::ok".to_owned(), Kind::Method)]
+            [
+                ("Broken".to_owned(), Kind::Class),
+                ("Broken::ok".to_owned(), Kind::Method)
+            ]
         );
     }
 
     #[test]
     fn a_const_is_declared_and_no_other_property_is() {
-        let facts = facts("package p\n\nval version = 1\nconst val MOST = 16\n\nclass Holder {\n    companion object {\n        const val LEAST = 1\n        const val NAME = \"a\" + \"b\"\n    }\n\n    val limit = 16\n}\n");
+        let facts = facts(
+            "package p\n\nval version = 1\nconst val MOST = 16\n\nclass Holder {\n    companion object {\n        const val LEAST = 1\n        const val NAME = \"a\" + \"b\"\n    }\n\n    val limit = 16\n}\n",
+        );
         // A const of a class is declared only when its value is one literal.
         assert_eq!(
             declared(&facts),
@@ -1984,15 +2035,41 @@ mod tests {
 
     #[test]
     fn a_type_alias_name_a_type_parameter_a_caught_error_and_a_lambda_s_parameter_name_no_item() {
-        let facts = facts("package p\n\ntypealias Table<K, V> = Map<K, V>\n\nval plain = listOf(1).map { item -> item.toString() }\n\nval safe = try {\n    load()\n} catch (e: Exception) {\n    e.message\n}\n\nclass Holder {\n    init {\n        try {\n            start()\n        } catch (e: Exception) {\n            e.message\n        }\n    }\n}\n\nfun run() {\n    try {\n        close()\n    } catch (e: Exception) {\n        e.message\n    }\n}\n");
+        let facts = facts(
+            "package p\n\ntypealias Table<K, V> = Map<K, V>\n\nval plain = listOf(1).map { item -> item.toString() }\n\nval safe = try {\n    load()\n} catch (e: Exception) {\n    e.message\n}\n\nclass Holder {\n    init {\n        try {\n            start()\n        } catch (e: Exception) {\n            e.message\n        }\n    }\n}\n\nfun run() {\n    try {\n        close()\n    } catch (e: Exception) {\n        e.message\n    }\n}\n",
+        );
         // A lambda, a `try` or an `init` block outside every function keeps the names of its own.
-        assert_eq!(names(&facts), ["Map", "K", "V", "listOf", "load", "Exception", "start", "Exception", "close", "Exception"]);
+        assert_eq!(
+            names(&facts),
+            [
+                "Map",
+                "K",
+                "V",
+                "listOf",
+                "load",
+                "Exception",
+                "start",
+                "Exception",
+                "close",
+                "Exception"
+            ]
+        );
     }
 
     #[test]
     fn a_member_of_a_call_or_of_super_is_left_alone_and_its_base_is_read() {
-        let facts = facts("fun g() {\n    val one = foo().bar\n    val two = super.toString()\n    val three = this@Outer.method()\n    val four = p?.q.c\n}\n");
+        let facts = facts(
+            "fun g() {\n    val one = foo().bar\n    val two = super.toString()\n    val three = this@Outer.method()\n    val four = p?.q.c\n}\n",
+        );
         assert_eq!(names(&facts), ["foo", "method", "p.q.c"]);
+    }
+
+    #[test]
+    fn the_words_null_true_false_and_unit_name_no_item() {
+        let facts = facts(
+            "fun f(): Unit {\n    val none = null\n    val yes = true\n    val no = false\n    return Unit\n}\n",
+        );
+        assert!(names(&facts).is_empty(), "{:?}", names(&facts));
     }
 
     fn parts(dotted: &str) -> Vec<String> {
@@ -2000,6 +2077,7 @@ mod tests {
     }
 }
 ```
+
 
 - [x] **Step 2: Run them to see them fail**
 
@@ -2163,14 +2241,17 @@ use std::collections::HashSet;
 
 use tree_sitter::Node;
 
-use super::{all_children, errors, Declaration, Facts, Import, Kind, Lines, Range, Use};
+use super::{Declaration, Facts, Import, Kind, Lines, Range, Use, all_children, errors};
 
 /// The types Kotlin names itself, in its default imports. No project declares
 /// them, so a use of one is left out before it reaches the resolver.
 const BUILTINS: [&str; 16] = [
-    "Any", "Boolean", "Byte", "Char", "Double", "Float", "Int", "Long", "Nothing", "Short", "String",
-    "UInt", "ULong", "Unit", "UShort", "UByte",
+    "Any", "Boolean", "Byte", "Char", "Double", "Float", "Int", "Long", "Nothing", "Short",
+    "String", "UInt", "ULong", "Unit", "UShort", "UByte",
 ];
+
+/// The words the grammar writes as bare identifiers, which name no item.
+const WORDS: [&str; 4] = ["false", "null", "true", "Unit"];
 
 pub fn read<'a>(text: &'a str, tree: &tree_sitter::Tree, lines: &Lines<'a>) -> Facts {
     let root = tree.root_node();
@@ -2249,7 +2330,14 @@ impl<'text, 'lines> Walker<'text, 'lines> {
     }
 
     /// A declaration called `name`, whose name is written at `written`.
-    fn declare_as(&mut self, name: &str, written: Range, kind: Kind, whole: Range, companion: bool) {
+    fn declare_as(
+        &mut self,
+        name: &str,
+        written: Range,
+        kind: Kind,
+        whole: Range,
+        companion: bool,
+    ) {
         let mut path = self.types.clone();
         path.push(name.to_owned());
         self.facts.declarations.push(Declaration {
@@ -2262,8 +2350,12 @@ impl<'text, 'lines> Walker<'text, 'lines> {
     }
 
     fn use_(&mut self, path: Vec<(String, Range)>, member: bool) {
-        // A parameter or a local variable of a scope around is no use of an item.
-        if path.is_empty() || (!member && self.locals.iter().any(|scope| scope.contains(&path[0].0))) {
+        // A parameter or a local variable of a scope around is no use of an item,
+        // nor is a word that only looks like a name.
+        if path.is_empty()
+            || (path.len() == 1 && WORDS.contains(&path[0].0.as_str()))
+            || (!member && self.locals.iter().any(|scope| scope.contains(&path[0].0)))
+        {
             return;
         }
         self.facts.uses.push(Use {
@@ -2394,7 +2486,13 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             Some(name) => (self.text(name).to_owned(), name),
             None => ("Companion".to_owned(), node.child(0).unwrap_or(node)),
         };
-        self.declare_as(&name, self.range(written), Kind::Class, self.range(node), true);
+        self.declare_as(
+            &name,
+            self.range(written),
+            Kind::Class,
+            self.range(node),
+            true,
+        );
         let skip: Vec<Node> = node.child_by_field_name("name").into_iter().collect();
         self.types.push(name);
         self.objects.push(true);
@@ -2432,7 +2530,13 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         };
         match kind {
             // As the spec says, and scip-typescript writes it.
-            Kind::Constructor => self.declare_as("<constructor>", self.range(name), kind, self.range(node), false),
+            Kind::Constructor => self.declare_as(
+                "<constructor>",
+                self.range(name),
+                kind,
+                self.range(node),
+                false,
+            ),
             _ => self.declare(name, kind, node, false),
         }
         let skip: Vec<Node> = [Some(name), self.named(node, "type_parameters")]
@@ -2475,8 +2579,11 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             .is_some_and(|value| {
                 matches!(
                     value.kind(),
-                    "number_literal" | "float_literal" | "string_literal"
-                        | "multiline_string_literal" | "character_literal"
+                    "number_literal"
+                        | "float_literal"
+                        | "string_literal"
+                        | "multiline_string_literal"
+                        | "character_literal"
                 ) || (value.kind() == "identifier" && matches!(self.text(*value), "true" | "false"))
             })
     }
@@ -2544,8 +2651,13 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         let import = if star {
             Import::Star { target: segments }
         } else {
-            let name = alias.or_else(|| segments.last().cloned()).unwrap_or_default();
-            Import::Named { name, target: segments }
+            let name = alias
+                .or_else(|| segments.last().cloned())
+                .unwrap_or_default();
+            Import::Named {
+                name,
+                target: segments,
+            }
         };
         self.facts.imports.push(import);
     }
@@ -2582,10 +2694,11 @@ impl<'text, 'lines> Walker<'text, 'lines> {
 }
 ```
 
+
 - [x] **Step 6: Run the tests**
 
 Run: `cargo test --release -- tree:: 2>&1 | tail -30`
-Expected: PASS, eight tests: the writer's, the line table's and the walker's six.
+Expected: PASS, sixteen tests: the writer's, the line table's and the Kotlin walker's eight.
 
 The walker's tests are the plan's and were checked by mutation: each rule above has an assertion that fails without it. The `catch_block` arm of `visit` is the one exception: every construct that can hold a `try` now opens a scope whose locals hold the caught name, so that arm changes nothing a test can see. It stays because it is right where no scope is opened, in the body of a getter or a setter.
 
@@ -2605,7 +2718,7 @@ git commit -m "Read what a Kotlin file declares, imports and names"
 - Create: `src/languages/tree/java.rs`
 - Modify: `src/languages/tree/mod.rs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `src/languages/tree/java.rs` with the tests only:
 
@@ -2626,7 +2739,13 @@ mod tests {
         facts
             .uses
             .iter()
-            .map(|use_| use_.path.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("."))
+            .map(|use_| {
+                use_.path
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
             .collect()
     }
 
@@ -2640,8 +2759,18 @@ mod tests {
 
     #[test]
     fn a_file_declares_its_types_methods_constants_and_enum_entries() {
-        let facts = facts("package net.queue;\n\npublic final class Queue {\n    public static final int MOST = 16;\n    private final int limit;\n\n    private Queue(int limit) { this.limit = limit; }\n\n    public static Queue of(int limit) { return new Queue(limit); }\n\n    public boolean push(int task) { return task < limit; }\n}\n\nenum State { IDLE, PAID }\n");
-        assert_eq!(facts.package.as_ref().map(|(name, _)| name.as_str()), Some("net.queue"));
+        let facts = facts(
+            "package net.queue;\n\npublic final class Queue {\n    public static final int MOST = 16;\n    private final int limit;\n\n    private Queue(int limit) { this.limit = limit; }\n\n    public static Queue of(int limit) { return new Queue(limit); }\n\n    public boolean push(int task) {\n        return task < limit;\n    }\n}\n\nenum State { IDLE, PAID }\n",
+        );
+        assert_eq!(
+            facts.package.as_ref().map(|(name, _)| name.as_str()),
+            Some("net.queue")
+        );
+        // Where the package's name is written.
+        assert_eq!(
+            facts.package.as_ref().map(|(_, range)| *range),
+            Some([0, 8, 0, 17])
+        );
         assert_eq!(facts.errors, 0);
         assert_eq!(
             declared(&facts),
@@ -2656,32 +2785,128 @@ mod tests {
                 ("State::PAID".to_owned(), Kind::EnumMember),
             ]
         );
+        // Where a name is written, and the whole declaration, to its `;`: `public static final int MOST = 16;` is line 3.
+        let most = &facts.declarations[1];
+        assert_eq!((most.name, most.whole), ([3, 28, 3, 32], [3, 4, 3, 38]));
+        // A constructor's name is its class's name; a method over lines ends at its brace.
+        let made = &facts.declarations[2];
+        assert_eq!((made.name, made.whole), ([6, 12, 6, 17], [6, 4, 6, 52]));
+        let push = &facts.declarations[4];
+        assert_eq!((push.name, push.whole), ([10, 19, 10, 23], [10, 4, 12, 5]));
     }
 
     #[test]
     fn names_are_uses_and_declarations_are_not() {
-        let facts = facts("package net.app;\n\nimport java.util.List;\nimport static net.queue.Queue.MOST;\nimport net.util.*;\n\nclass App {\n    void run(List<String> names) {\n        for (String name : names) { System.out.println(name); }\n        int room = MOST - 1;\n        this.hashCode();\n        new net.queue.Queue();\n    }\n}\n");
+        let facts = facts(
+            "package net.app;\n\nimport java.util.List;\nimport static net.queue.Queue.MOST;\nimport net.util.*;\n\nclass App {\n    int limit;\n\n    void run(List<String> names) {\n        for (String name : names) { System.out.println(name); }\n        int room = MOST - 1;\n        int copy = limit;\n        this.hashCode();\n        close(limit);\n        new net.queue.Queue();\n    }\n\n    @SuppressWarnings(value = \"c\")\n    void later() {\n        try (Socket s = open()) { s.close(); } catch (IOException e) { e.getMessage(); }\n        if (obj instanceof String text) { print(text); }\n        list.forEach(item -> print(item));\n        retry: for (;;) { break retry; }\n    }\n\n    static {\n        for (String each : ALL) { log(each); }\n    }\n\n    {\n        int n = 1;\n        log(n);\n    }\n\n    void refs() {\n        list.removeIf(Item::name);\n        Runnable r = this::work;\n        Supplier<ArrayList<String>> m = ArrayList::new;\n        var txt = \"a\";\n    }\n\n    void work() {}\n}\n",
+        );
+        // What a call on its own name takes, and a value that is one bare name, are uses. The name of a resource, of an `instanceof` binding, of a lambda's parameter, of an annotation's key and of a label are not.
         assert_eq!(
             names(&facts),
-            ["List", "String", "String", "System.out.println", "MOST", "hashCode", "net.queue.Queue"]
+            [
+                "List",
+                "String",
+                "String",
+                "System.out.println",
+                "MOST",
+                "limit",
+                "hashCode",
+                "close",
+                "limit",
+                "net.queue.Queue",
+                "SuppressWarnings",
+                "Socket",
+                "open",
+                "IOException",
+                "obj",
+                "String",
+                "print",
+                "list.forEach",
+                "print",
+                "String",
+                "ALL",
+                "log",
+                "log",
+                "list.removeIf",
+                "Item.name",
+                "Runnable",
+                "work",
+                "Supplier",
+                "ArrayList",
+                "String",
+                "ArrayList"
+            ]
         );
+        // Where a used name is written, in which types, and that it is no member: `limit`, the value of `copy`, is on line 12.
+        let copy = &facts.uses[5];
+        assert_eq!(copy.path, [("limit".to_owned(), [12, 19, 12, 24])]);
+        assert!(!copy.member);
+        assert_eq!(copy.enclosing, ["App"]);
+        // `this.hashCode()`: a member of the class it is written in.
+        let own = facts
+            .uses
+            .iter()
+            .find(|use_| use_.path[0].0 == "hashCode")
+            .unwrap();
+        assert!(own.member);
+        assert_eq!(own.enclosing, ["App"]);
+        // `this::work` is a member too.
+        let bound = facts
+            .uses
+            .iter()
+            .find(|use_| use_.path[0].0 == "work")
+            .unwrap();
+        assert!(bound.member);
         assert_eq!(
             facts.imports,
             [
-                Import::Named { name: "List".to_owned(), target: parts("java.util.List") },
-                Import::Named { name: "MOST".to_owned(), target: parts("net.queue.Queue.MOST") },
-                Import::Star { target: parts("net.util") },
+                Import::Named {
+                    name: "List".to_owned(),
+                    target: parts("java.util.List")
+                },
+                Import::Named {
+                    name: "MOST".to_owned(),
+                    target: parts("net.queue.Queue.MOST")
+                },
+                Import::Star {
+                    target: parts("net.util")
+                },
             ]
         );
     }
 
     #[test]
     fn a_file_that_does_not_parse_still_gives_what_did() {
-        let facts = facts("package p;\n\nclass Broken {\n    int x = ;\n    int ok() { return 1; }\n}\n");
+        let facts =
+            facts("package p;\n\nclass Broken {\n    int x = ;\n    int ok() { return 1; }\n}\n");
         assert!(facts.errors >= 1, "{}", facts.errors);
         assert_eq!(
             declared(&facts),
-            [("Broken".to_owned(), Kind::Class), ("Broken::ok".to_owned(), Kind::Method)]
+            [
+                ("Broken".to_owned(), Kind::Class),
+                ("Broken::ok".to_owned(), Kind::Method)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_final_field_of_a_scalar_type_set_to_one_literal_is_a_constant_and_no_other_field_is()
+     {
+        let facts = facts(
+            "package p;\n\nclass C {\n    static final int A = 1, B = 2;\n    static final String S = \"a\" + \"b\";\n    static final Thing T = new Thing();\n    final int f = 1;\n    static int g = 1;\n    static final java.lang.String U = \"u\";\n    public static final long L = 1L;\n}\n\ninterface Api {\n    int MOST = 16;\n    String NAME = make();\n}\n",
+        );
+        // Twice in one declaration, and once in an interface, where every field is `static final`.
+        assert_eq!(
+            declared(&facts),
+            [
+                ("C".to_owned(), Kind::Class),
+                ("C::A".to_owned(), Kind::Constant),
+                ("C::B".to_owned(), Kind::Constant),
+                ("C::U".to_owned(), Kind::Constant),
+                ("C::L".to_owned(), Kind::Constant),
+                ("Api".to_owned(), Kind::Class),
+                ("Api::MOST".to_owned(), Kind::Constant),
+            ]
         );
     }
 
@@ -2691,12 +2916,13 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run them to see them fail**
+
+- [x] **Step 2: Run them to see them fail**
 
 Run: `cargo test --release -- tree::java 2>&1 | tail -15`
 Expected: `0 passed; 0 failed` for that filter: the file is not part of the crate yet.
 
-- [ ] **Step 3: Write the walker**
+- [x] **Step 3: Write the walker**
 
 Add `mod java;` under `mod kotlin;` in `src/languages/tree/mod.rs`. Above the tests in `src/languages/tree/java.rs`:
 
@@ -2711,7 +2937,7 @@ use std::collections::HashSet;
 
 use tree_sitter::Node;
 
-use super::{all_children, errors, Declaration, Facts, Import, Kind, Lines, Range, Use};
+use super::{Declaration, Facts, Import, Kind, Lines, Range, Use, all_children, errors};
 
 pub fn read<'a>(text: &'a str, tree: &tree_sitter::Tree, lines: &Lines<'a>) -> Facts {
     let root = tree.root_node();
@@ -2792,8 +3018,12 @@ impl<'text, 'lines> Walker<'text, 'lines> {
     }
 
     fn use_(&mut self, path: Vec<(String, Range)>, member: bool) {
-        // A parameter or a local variable of a scope around is no use of an item.
-        if path.is_empty() || (!member && self.locals.iter().any(|scope| scope.contains(&path[0].0))) {
+        // A parameter or a local variable of a scope around is no use of an item,
+        // nor is `var`, which names a type the compiler finds.
+        if path.is_empty()
+            || (path.len() == 1 && path[0].0 == "var")
+            || (!member && self.locals.iter().any(|scope| scope.contains(&path[0].0)))
+        {
             return;
         }
         self.facts.uses.push(Use {
@@ -2809,13 +3039,11 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         self.locals.pop();
     }
 
-    /// Visits the children of `node` but its names, which stand for nothing:
-    /// a parameter's, a type parameter's, a local variable's.
+    /// Visits the children of `node` but its name, which stands for nothing:
+    /// a parameter's, a local variable's, a caught error's, a resource's, a
+    /// pattern's binding. The rest is read, a value that is one bare name included.
     fn without_names(&mut self, node: Node) {
-        let names: Vec<Node> = all_children(node)
-            .into_iter()
-            .filter(|child| child.kind() == "identifier")
-            .collect();
+        let names: Vec<Node> = node.child_by_field_name("name").into_iter().collect();
         self.except(node, &names);
     }
 
@@ -2852,14 +3080,25 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             }
             "field_declaration" | "constant_declaration" => self.field(node),
             "field_access" | "method_invocation" => self.chain(node),
+            "method_reference" => self.reference(node),
             "scoped_type_identifier" => self.scoped_type(node),
             "variable_declarator"
             | "formal_parameter"
             | "catch_formal_parameter"
             | "type_parameter"
-            | "type_pattern"
+            // The name an `instanceof` binds: `obj instanceof String text`.
+            | "instanceof_expression"
+            | "resource"
             | "annotation_type_element_declaration" => self.without_names(node),
             "inferred_parameters" => {}
+            // The label a `break` or a `continue` names is no use.
+            "break_statement" | "continue_statement" => {
+                let skip: Vec<Node> = all_children(node)
+                    .into_iter()
+                    .filter(|child| child.kind() == "identifier")
+                    .collect();
+                self.except(node, &skip);
+            }
             "enhanced_for_statement" => self.for_variable(node),
             // A label, or the key of an annotation's argument: a name that is no use.
             "labeled_statement" | "element_value_pair" => {
@@ -2873,6 +3112,11 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             "lambda_expression" => {
                 let locals = self.locals_in(node);
                 self.scope(node, locals);
+            }
+            // An initializer block of a class body, static or not: statements with locals of their own.
+            "static_initializer" => self.scope(node, self.locals_in(node)),
+            "block" if node.parent().is_some_and(|parent| parent.kind() == "class_body") => {
+                self.scope(node, self.locals_in(node))
             }
             _ => self.children(node),
         }
@@ -2903,7 +3147,9 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         };
         match kind {
             // As the spec says, and scip-typescript writes it.
-            Kind::Constructor => self.declare_as("<constructor>", self.range(name), kind, self.range(node)),
+            Kind::Constructor => {
+                self.declare_as("<constructor>", self.range(name), kind, self.range(node))
+            }
             _ => self.declare(name, kind, node),
         }
         let skip: Vec<Node> = [Some(name), node.child_by_field_name("type_parameters")]
@@ -2924,8 +3170,16 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         let scalar = node.child_by_field_name("type").is_some_and(|written| {
             matches!(
                 self.text(written),
-                "int" | "long" | "short" | "byte" | "double" | "float" | "boolean" | "char"
-                    | "String" | "java.lang.String"
+                "int"
+                    | "long"
+                    | "short"
+                    | "byte"
+                    | "double"
+                    | "float"
+                    | "boolean"
+                    | "char"
+                    | "String"
+                    | "java.lang.String"
             )
         });
         let constant = scalar
@@ -2937,7 +3191,10 @@ impl<'text, 'lines> Walker<'text, 'lines> {
                 .filter(|child| child.kind() == "variable_declarator")
                 .collect();
             for declarator in declarators {
-                if let Some(name) = self.first_name(declarator).filter(|_| self.literal_value(declarator)) {
+                if let Some(name) = self
+                    .first_name(declarator)
+                    .filter(|_| self.literal_value(declarator))
+                {
                     self.declare(name, Kind::Constant, node);
                 }
             }
@@ -2969,25 +3226,63 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         }
         path.reverse();
         let bare = base.id() == node.id();
-        match base.kind() {
+        // Whether the base is read through `visit`, which reads the arguments of a call.
+        let visited = match base.kind() {
             "identifier" | "type_identifier" => {
                 path.insert(0, (self.text(base).to_owned(), self.range(base)));
                 self.use_(path, false);
+                false
             }
             // `this.items`: a member of the class, named on its own.
-            "this" if path.len() == 1 => self.use_(path, true),
-            // `foo()`: a method called on its own name.
-            _ if bare => self.use_(path, false),
+            "this" if path.len() == 1 => {
+                self.use_(path, true);
+                false
+            }
+            // `foo()`: a method called on its own name, which reads what it takes below.
+            _ if bare => {
+                self.use_(path, false);
+                false
+            }
             // `foo().bar`, `super.bar`, `this.a.b`: the base is visited, the members are left alone.
-            _ => self.visit(base),
-        }
+            _ => {
+                self.visit(base);
+                true
+            }
+        };
         // What the calls take as arguments is code too, whichever they hang on.
+        // A base that was visited read the arguments of its own call.
         for (owner, argument) in arguments {
-            if owner != base.id()
+            if !(owner == base.id() && visited)
                 && let Some(argument) = argument
             {
                 self.visit(argument);
             }
+        }
+    }
+
+    /// `Type::member` is one path, as `Type.member` is, and `this::member` a
+    /// member of the class. A constructor's `Type::new` is read as it is written.
+    fn reference(&mut self, node: Node) {
+        // Named children only: the `::` is a token of its own.
+        let parts: Vec<Node> = node.named_children(&mut node.walk()).collect();
+        let is_name = |part: &Node| matches!(part.kind(), "identifier" | "type_identifier");
+        let [qualifier, member] = parts[..] else {
+            return self.children(node);
+        };
+        if !is_name(&member) {
+            return self.children(node);
+        }
+        let written = (self.text(member).to_owned(), self.range(member));
+        match qualifier.kind() {
+            "this" => self.use_(vec![written], true),
+            _ if is_name(&qualifier) => self.use_(
+                vec![
+                    (self.text(qualifier).to_owned(), self.range(qualifier)),
+                    written,
+                ],
+                false,
+            ),
+            _ => self.children(node),
         }
     }
 
@@ -3021,12 +3316,17 @@ impl<'text, 'lines> Walker<'text, 'lines> {
         };
         let segments: Vec<String> = self.text(*target).split('.').map(str::to_owned).collect();
         // Java writes the star of `import a.b.*` as a node of its own, `asterisk`.
-        let star = parts.iter().any(|part| matches!(part.kind(), "*" | "asterisk"));
+        let star = parts
+            .iter()
+            .any(|part| matches!(part.kind(), "*" | "asterisk"));
         let import = if star {
             Import::Star { target: segments }
         } else {
             let name = segments.last().cloned().unwrap_or_default();
-            Import::Named { name, target: segments }
+            Import::Named {
+                name,
+                target: segments,
+            }
         };
         self.facts.imports.push(import);
     }
@@ -3049,24 +3349,31 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             })
     }
 
-    /// The names that parameters and local variables take inside `node`.
+    /// The names that parameters, local variables, caught errors, `instanceof`
+    /// bindings and resources take inside `node`.
     fn locals_in(&self, node: Node) -> HashSet<String> {
         let mut names = HashSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             match current.kind() {
-                "variable_declarator" | "formal_parameter" | "catch_formal_parameter" | "type_pattern" => {
-                    if let Some(name) = self.first_name(current) {
+                "variable_declarator"
+                | "formal_parameter"
+                | "catch_formal_parameter"
+                | "instanceof_expression"
+                | "resource" => {
+                    if let Some(name) = current.child_by_field_name("name") {
                         names.insert(self.text(name).to_owned());
                     }
                 }
                 // The variable of a `for`, or the parameters of a lambda.
                 "enhanced_for_statement" | "lambda_expression" => {
-                    let name = current.child_by_field_name(if current.kind() == "enhanced_for_statement" {
-                        "name"
-                    } else {
-                        "parameters"
-                    });
+                    let name = current.child_by_field_name(
+                        if current.kind() == "enhanced_for_statement" {
+                            "name"
+                        } else {
+                            "parameters"
+                        },
+                    );
                     if let Some(name) = name {
                         self.identifiers(name, &mut names);
                     }
@@ -3089,12 +3396,15 @@ impl<'text, 'lines> Walker<'text, 'lines> {
 }
 ```
 
-- [ ] **Step 4: Run the tests**
+
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test --release -- tree:: 2>&1 | tail -30`
-Expected: PASS, eight tests. On a failure, print the tree as in Task 1.4, with `tree-sitter-java`'s `node-types.json`.
+Expected: PASS, fourteen tests: the writer's, the line table's, the Kotlin walker's eight and the Java walker's four. On a failure, print the tree as in Task 1.4, with `tree-sitter-java`'s `node-types.json`.
 
-- [ ] **Step 5: Commit**
+The Java walker's tests were checked by mutation as the Kotlin walker's. Four arms of `visit` change nothing a test can see, because every block of statements now opens a scope whose locals hold the same names: the `for` variable, the bare parameters of a lambda, a caught error and a resource. They stay: each is right where no scope is opened.
+
+- [x] **Step 5: Commit**
 
 ```bash
 cargo fmt
@@ -5421,7 +5731,8 @@ Known limits of the text reader, which stage 1's result does not depend on. Late
 - A Kotlin function with an expression body (`fun size() = items.size`) has no body for `body`, so such an accessor is not recognized. Stage 2 decides whether `body` reads `=`, or the walker supplies the body.
 - Java writes a field's type before its name (`private int head;`), which `declared` does not read; `JVM_SCALARS` serves Kotlin's `size: Int`. Stage 3, with fields.
 - A Kotlin raw string that ends in a backslash before its closing quotes, and an `import` continued on its next line, are read wrong. Both are rare.
-- The body of a getter or a setter opens no scope of locals (Tasks 1.4 and 1.5): a name declared there is read as a use. The resolver leaves it alone, so it makes no edge.
+- The body of a Kotlin property's getter or setter opens no scope of locals: a name declared there is read as a use. The resolver leaves it alone, so it makes no edge.
+- A `val` or `var` parameter of a Kotlin primary constructor is a property of its class. The Kotlin walker treats its name as a local, so a bare use of it is no use. Stage 3, with fields.
 - Three `unreachable!` arms are kept right by the guard above them, in `file_module_path`, `is_test_file` and `is_test_module`.
 - `mark_methods`'s arm for the two languages has no unit test of its own: no test of this plan builds a model from a hand-made index.
 - The line of `build` that lets a document choose its own syntax (Task 1.2) changes nothing yet: every arm of the text reader groups Kotlin with Java, so no test can see the line removed. The spec asks for it, and it first shows when an arm tells the two languages apart, in stage 3 with Java field types; the test for it belongs there.
@@ -5435,5 +5746,7 @@ Stage 1 resolves type names, bare names, `this.member`, and `Type.member` chains
 - `shallow-module` can be reported, on a package whose resolved functions are used from outside; none of the fixtures shows one, and the yardstick shows S (in the stage 1 report).
 - `field-leak` cannot be reported: no field that is not a constant is declared.
 
-Stage 2's plan starts from this baseline, not from nothing. One thing it need not pick up: Java's try-with-resources declares its variable in a `variable_declarator`, which the Java walker already skips as a name and collects as a local, so `resource` needs no rule of its own.
+Stage 2's plan starts from this baseline, not from nothing.
+
+What the walkers handle that an earlier review got wrong: Java's try-with-resources names its variable in a `resource` node of its own, and an `instanceof` binding is the `name` of its `instanceof_expression`. The Java walker skips both as names and collects both as locals.
 
