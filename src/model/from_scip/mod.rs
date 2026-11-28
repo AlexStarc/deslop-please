@@ -30,6 +30,19 @@ pub enum Syntax {
     Python,
     /// TypeScript and JavaScript.
     Script,
+    Kotlin,
+    Java,
+}
+
+impl Syntax {
+    /// The syntax of a document written in `language`, when the tool reads that language.
+    pub fn of(language: &str) -> Option<Syntax> {
+        match language {
+            "kotlin" => Some(Syntax::Kotlin),
+            "java" => Some(Syntax::Java),
+            _ => None,
+        }
+    }
 }
 
 /// `scip.proto`'s kinds that scip-typescript writes and that the
@@ -588,6 +601,10 @@ impl<'a> Builder<'a> {
                             _ => false,
                         }
                     }
+                    Syntax::Kotlin | Syntax::Java => !matches!(
+                        self.kinds.get(self.symbol_of[id]),
+                        Some(&(CONSTRUCTOR | STATIC_METHOD))
+                    ),
                 };
             self.items[id].takes_self = takes_self;
         }
@@ -920,15 +937,24 @@ fn module_path(syntax: Syntax, symbol: &Symbol) -> Option<Vec<String>> {
     let path: Vec<String> = match syntax {
         Syntax::Python => namespaces.first()?.split('.').map(str::to_owned).collect(),
         Syntax::Script => namespaces.iter().map(|&name| name.to_owned()).collect(),
+        Syntax::Kotlin | Syntax::Java => match namespaces.first().copied() {
+            // No `package` line, or an empty one: the module's root.
+            None | Some("") => Vec::new(),
+            Some(package) => package.split('.').map(str::to_owned).collect(),
+        },
     };
     Some(normal_path(syntax, path))
 }
 
 /// The module of the file at `path`, for a document whose index does not say.
 fn file_module_path(syntax: Syntax, path: &str) -> Vec<String> {
+    if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
+        return Vec::new();
+    }
     let path = match syntax {
         Syntax::Python => path.trim_end_matches(".py"),
         Syntax::Script => path,
+        Syntax::Kotlin | Syntax::Java => unreachable!("checked above"),
     };
     normal_path(syntax, path.split('/').map(str::to_owned).collect())
 }
@@ -958,6 +984,13 @@ fn normal_path(syntax: Syntax, mut path: Vec<String>) -> Vec<String> {
 /// TypeScript's `x.test.ts`, `x.spec.ts`, `x.stories.tsx`, and what
 /// `__tests__/`, `tests/` and the like hold.
 fn is_test_file(syntax: Syntax, path: &str) -> bool {
+    if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
+        // A Gradle module's tests are in a source set of their own.
+        let parts: Vec<&str> = path.split('/').collect();
+        return parts
+            .windows(2)
+            .any(|pair| pair[0] == "src" && is_test_source_set(pair[1]));
+    }
     let mut parts: Vec<&str> = path.split('/').collect();
     let file = parts.pop().unwrap_or_default();
     let directories = [
@@ -980,11 +1013,20 @@ fn is_test_file(syntax: Syntax, path: &str) -> bool {
         Syntax::Script => [".test.", ".spec.", ".stories.", ".e2e."]
             .iter()
             .any(|mark| file.contains(mark)),
+        Syntax::Kotlin | Syntax::Java => unreachable!("the two languages returned above"),
     }
+}
+
+/// Whether a Gradle source set holds tests: `test`, `androidTest`, `testFixtures`.
+pub fn is_test_source_set(set: &str) -> bool {
+    set == "androidTest" || set.starts_with("test")
 }
 
 /// Modules of tests by their names, as files of tests are by theirs.
 fn is_test_module(syntax: Syntax, name: &str) -> bool {
+    if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
+        return false;
+    }
     let both = name == "tests" || name == "test" || name == "__tests__" || name == "__mocks__";
     both || match syntax {
         Syntax::Python => {
@@ -996,6 +1038,7 @@ fn is_test_module(syntax: Syntax, name: &str) -> bool {
         Syntax::Script => [".test", ".spec", ".stories", ".e2e"]
             .iter()
             .any(|end| name.ends_with(end)),
+        Syntax::Kotlin | Syntax::Java => unreachable!("the two languages returned above"),
     }
 }
 
@@ -1063,5 +1106,30 @@ mod tests {
         assert!(is_test_module(Syntax::Script, "table.spec"));
         assert!(is_test_module(Syntax::Python, "test_models"));
         assert!(!is_test_module(Syntax::Python, "testing_tools"));
+    }
+
+    #[test]
+    fn the_two_languages_name_modules_by_their_packages_and_tests_by_their_source_sets() {
+        let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
+        let kotlin = symbol("deslop-jvm kotlin runqueue 0 `runqueue.queue.ring`/RunQueue#items.");
+        assert_eq!(
+            module_path(Syntax::Kotlin, &kotlin).unwrap(),
+            ["runqueue", "queue", "ring"]
+        );
+        let loose = symbol("deslop-jvm java app 0 File#");
+        assert_eq!(
+            module_path(Syntax::Java, &loose).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(Syntax::of("kotlin"), Some(Syntax::Kotlin));
+        assert_eq!(Syntax::of("java"), Some(Syntax::Java));
+        assert_eq!(Syntax::of("python"), None);
+        for syntax in [Syntax::Kotlin, Syntax::Java] {
+            assert!(is_test_file(syntax, "src/test/java/a/T.kt"));
+            assert!(is_test_file(syntax, "src/androidTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/testFixtures/java/a/T.kt"));
+            assert!(!is_test_file(syntax, "src/main/java/com/x/testing/T.kt"));
+            assert!(!is_test_module(syntax, "test"));
+        }
     }
 }

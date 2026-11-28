@@ -90,6 +90,39 @@ const SCRIPT_SCALARS: [&str; 11] = [
     "Date",
 ];
 
+const JVM_SCALARS: [&str; 23] = [
+    "int",
+    "long",
+    "short",
+    "byte",
+    "double",
+    "float",
+    "boolean",
+    "char",
+    "String",
+    "Integer",
+    "Long",
+    "Short",
+    "Byte",
+    "Double",
+    "Float",
+    "Boolean",
+    "Character",
+    "Int",
+    "Char",
+    "UInt",
+    "ULong",
+    "UShort",
+    "UByte",
+];
+
+/// Longest first, so that `>>>=` is one token and `==` is never two `=`.
+const JVM_PUNCTUATION: [&str; 33] = [
+    ">>>=", "===", "!==", ">>>", "<<=", ">>=", "&&=", "||=", "==", "!=", "<=", ">=", "&&", "||",
+    "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "->", "::", "?:", "?.", "...",
+    "..<", "..", "<<", ">>",
+];
+
 const SCALAR_VALUES: [&str; 7] = [
     "True",
     "False",
@@ -194,6 +227,7 @@ impl Text {
             let found = match self.syntax {
                 Syntax::Python => self.python_import(at),
                 Syntax::Script => self.script_import(at),
+                Syntax::Kotlin | Syntax::Java => self.jvm_import(at),
             };
             match found {
                 Some((start, end)) => {
@@ -261,6 +295,31 @@ impl Text {
             }
         }
         None
+    }
+
+    /// The first and last token of the `import` that starts at `at`: to its
+    /// `;`, or to the end of its line where Kotlin writes none.
+    fn jvm_import(&self, at: usize) -> Option<(usize, usize)> {
+        let statement_start = at == 0
+            || self.is(at - 1, ";")
+            || self.is(at - 1, "}")
+            || self.line(self.tokens[at - 1].start) < self.line(self.tokens[at].start);
+        if !statement_start || !self.is(at, "import") {
+            return None;
+        }
+        let stop = (at + 1..self.tokens.len())
+            .find(|&i| {
+                self.is(i, ";")
+                    || self.line(self.tokens[i - 1].start) < self.line(self.tokens[i].start)
+            })
+            .unwrap_or(self.tokens.len());
+        // The `;` is part of the import; the next line is not.
+        let end = if self.tokens.get(stop).is_some_and(|_| self.is(stop, ";")) {
+            stop
+        } else {
+            stop - 1
+        };
+        Some((at, end))
     }
 
     /// What the code that names a field at `name` does with it.
@@ -358,12 +417,14 @@ impl Text {
             token.kind == Kind::Newline
                 || (depth == 0
                     && (matches!(self.token_text(*token), "=" | ";" | "," | ")" | "}")
-                        || (self.syntax == Syntax::Script && self.line(token.start) > line)))
+                        || (matches!(self.syntax, Syntax::Script | Syntax::Kotlin | Syntax::Java)
+                            && self.line(token.start) > line)))
         };
         if next < self.tokens.len() && self.is(next, ":") {
             let scalars: &[&str] = match self.syntax {
                 Syntax::Python => &PYTHON_SCALARS,
                 Syntax::Script => &SCRIPT_SCALARS,
+                Syntax::Kotlin | Syntax::Java => &JVM_SCALARS,
             };
             let (mut depth, mut i, mut any) = (0usize, next + 1, false);
             let mut scalar = true;
@@ -558,7 +619,7 @@ impl Text {
                 }
                 Some((start, end))
             }
-            Syntax::Script => {
+            Syntax::Script | Syntax::Kotlin | Syntax::Java => {
                 let arrow = (after_parameters..end).find(|&i| self.is(i, "=>"));
                 let brace = (after_parameters..end).find(|&i| self.is(i, "{"));
                 match (arrow, brace) {
@@ -741,6 +802,9 @@ fn read(text: &str, syntax: Syntax) -> Vec<Token> {
     let mut depth = 0usize;
     let mut at = 0;
     let python = syntax == Syntax::Python;
+    let jvm = matches!(syntax, Syntax::Kotlin | Syntax::Java);
+    // Python, Kotlin and Java write strings of three quotes: a text block, a raw string.
+    let triple = python || jvm;
     while at < bytes.len() {
         let rest = &text[at..];
         let b = bytes[at];
@@ -756,11 +820,16 @@ fn read(text: &str, syntax: Syntax) -> Vec<Token> {
             b'#' if python => (None, rest.find('\n').unwrap_or(rest.len())),
             _ if !python && rest.starts_with("//") => (None, rest.find('\n').unwrap_or(rest.len())),
             _ if !python && rest.starts_with("/*") => {
-                (None, rest.find("*/").map_or(rest.len(), |end| end + 2))
+                (None, block_comment(rest, syntax == Syntax::Kotlin))
             }
-            b'"' | b'\'' => (Some(Kind::Literal), quoted(rest, 0, python)),
-            b'`' if !python => (Some(Kind::Literal), template(rest)),
-            b'/' if !python && regex_allowed(text, &tokens) => match regex(rest) {
+            b'"' | b'\'' => (Some(Kind::Literal), quoted(rest, 0, triple)),
+            b'`' if !python && !jvm => (Some(Kind::Literal), template(rest)),
+            // Kotlin's `` `a name with spaces` `` is one identifier.
+            b'`' if jvm => (
+                Some(Kind::Ident),
+                rest[1..].find('`').map_or(1, |end| end + 2),
+            ),
+            b'/' if !python && !jvm && regex_allowed(text, &tokens) => match regex(rest) {
                 Some(length) => (Some(Kind::Literal), length),
                 None => (Some(Kind::Punct), 1),
             },
@@ -789,10 +858,10 @@ fn read(text: &str, syntax: Syntax) -> Vec<Token> {
                 }
             }
             _ => {
-                let punctuation: &[&str] = if python {
-                    &PYTHON_PUNCTUATION
-                } else {
-                    &SCRIPT_PUNCTUATION
+                let punctuation: &[&str] = match syntax {
+                    Syntax::Python => &PYTHON_PUNCTUATION,
+                    Syntax::Script => &SCRIPT_PUNCTUATION,
+                    Syntax::Kotlin | Syntax::Java => &JVM_PUNCTUATION,
                 };
                 let length = punctuation
                     .iter()
@@ -817,13 +886,31 @@ fn read(text: &str, syntax: Syntax) -> Vec<Token> {
     tokens
 }
 
+/// The length of the block comment at `rest`, `/*` to its `*/`. Kotlin's
+/// comments nest: `/* /* .. */ */` is one comment.
+fn block_comment(rest: &str, nested: bool) -> usize {
+    let (mut at, mut depth) = (2usize, 1usize);
+    while at < rest.len() && depth > 0 {
+        if rest[at..].starts_with("*/") {
+            depth -= 1;
+            at += 2;
+        } else if nested && rest[at..].starts_with("/*") {
+            depth += 1;
+            at += 2;
+        } else {
+            at += rest[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    at
+}
+
 /// The length of the string at `rest`, its quote at `quote`: triple-quoted
 /// in Python, or ending at its line's end if it is never closed.
-fn quoted(rest: &str, quote: usize, python: bool) -> usize {
+fn quoted(rest: &str, quote: usize, triple: bool) -> usize {
     let bytes = rest.as_bytes();
     let mark = bytes[quote];
     let triple =
-        python && bytes.get(quote + 1) == Some(&mark) && bytes.get(quote + 2) == Some(&mark);
+        triple && bytes.get(quote + 1) == Some(&mark) && bytes.get(quote + 2) == Some(&mark);
     let mut at = quote + if triple { 3 } else { 1 };
     while at < bytes.len() {
         match bytes[at] {
@@ -1130,5 +1217,62 @@ mod tests {
         let at = |needle: &str| text.position(constructor.find(needle).unwrap());
         assert!(text.has_modifier(at("limit")));
         assert!(!text.has_modifier(at("name")));
+    }
+
+    #[test]
+    fn kotlin_reads_nested_comments_raw_strings_and_its_imports() {
+        let text = "package p\nimport a.b.C\nimport a.b.D as Other\n\n/* one /* two */ still a comment */\nval raw = \"\"\"a \" b\"\"\"  // c\nval t = \"${C.x} done\"\nval `odd name` = Other.y\n";
+        let source = Text::new(text.to_owned(), Syntax::Kotlin);
+        assert_eq!(source.lines(), 8);
+        let imports: Vec<&str> = source
+            .imports()
+            .iter()
+            .map(|&(start, end)| &text[start..end])
+            .collect();
+        assert_eq!(imports, ["import a.b.C", "import a.b.D as Other"]);
+        for token in &source.tokens {
+            assert!(text.is_char_boundary(token.start) && text.is_char_boundary(token.end));
+        }
+    }
+
+    #[test]
+    fn java_reads_text_blocks_characters_and_its_imports() {
+        let text = "package p;\nimport a.b.*;\nimport static a.b.C.x;\n\nclass A {\n    char c = '\\'';\n    String s = \"/* not a comment */\";\n    int n = 1 / 2;\n}\n";
+        let source = Text::new(text.to_owned(), Syntax::Java);
+        let imports: Vec<&str> = source
+            .imports()
+            .iter()
+            .map(|&(start, end)| &text[start..end])
+            .collect();
+        assert_eq!(imports, ["import a.b.*;", "import static a.b.C.x;"]);
+        // Java writes no regular expressions: `/` is a division, one character.
+        let slash = source.token_at(text.rfind('/').unwrap()).unwrap();
+        assert_eq!(source.token_text(source.tokens[slash]), "/");
+    }
+
+    #[test]
+    fn what_kotlin_and_java_code_do_with_a_field() {
+        let (kotlin, java) = (Syntax::Kotlin, Syntax::Java);
+        assert_eq!(access("q.items[0] = 1\n", kotlin, "items"), Access::Write);
+        assert_eq!(access("q.items += 1\n", kotlin, "items"), Access::Write);
+        assert_eq!(access("q.items++\n", kotlin, "items"), Access::Write);
+        assert_eq!(
+            access("if (q.state == State.PAID)\n", java, "state"),
+            Access::Use
+        );
+        assert_eq!(access("q.items.add(x);\n", java, "items"), Access::Use);
+        assert_eq!(access("val n = q.limit\n", kotlin, "limit"), Access::Use);
+        assert_eq!(
+            access("fun f(items: Int) = 1\n", kotlin, "items"),
+            Access::Read
+        );
+    }
+
+    #[test]
+    fn a_kotlin_constant_that_ends_with_its_line_is_a_scalar() {
+        let text = "companion object {\n        const val MOST = 16\n    }\n";
+        let source = Text::new(text.to_owned(), Syntax::Kotlin);
+        let at = source.position(text.find("MOST").unwrap());
+        assert_eq!(source.declared(at), Declared::Initialized(true));
     }
 }
