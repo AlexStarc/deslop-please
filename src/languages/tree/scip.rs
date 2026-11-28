@@ -128,7 +128,7 @@ mod tests {
                     enclosing: Some([2, 0, 4, 1]),
                 },
                 Occurrence {
-                    range: [4, 10, 4, 16],
+                    range: [300, 260, 300, 272],
                     symbol: "deslop-jvm kotlin net 0 `net`/Stream#".to_owned(),
                     definition: false,
                     enclosing: None,
@@ -167,6 +167,12 @@ mod tests {
             Some((2, 4))
         );
         assert!(!document.occurrences[2].definition);
+        // A line and a column past 255 take more than one byte of varint.
+        let third = document.occurrences[2].range;
+        assert_eq!(
+            (third.start.line, third.start.column, third.end.column),
+            (300, 260, 272)
+        );
         // A symbol defined twice is written once.
         assert_eq!(document.symbols.len(), 1);
         assert_eq!(document.symbols[0].kind, 17);
