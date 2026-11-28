@@ -4,6 +4,7 @@
 //! written as a SCIP index for `model::from_scip`, as scip-python's is.
 //! Nothing here runs a program or reads a file: the callers bring the texts.
 
+mod java;
 mod kotlin;
 mod scip;
 
