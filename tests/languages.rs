@@ -675,3 +675,155 @@ fn a_gradle_modules_kotlin_and_java_files_are_one_project() {
         ["module-cycle queue::kinds,queue::socket"]
     );
 }
+
+/// Each restructuring of the Rust `module_cycle` and `clean` fixtures, written
+/// in Kotlin and in Java: the same keys, by the languages' names.
+#[test]
+fn kotlin_and_java_report_what_rust_reports_for_the_same_code() {
+    for family in ["kt_module_cycle", "java_module_cycle"] {
+        let net = run(&project(family, None, family), &[]);
+        assert!(
+            net.stdout.contains(
+                "error[module-cycle]: 2 modules in `netlib::net` use each other in a circle"
+            ),
+            "{family}: {}",
+            net.stdout
+        );
+        let cycle = |members: &[&str]| {
+            let members: Vec<String> = members
+                .iter()
+                .map(|member| format!("netlib::net::{member}"))
+                .collect();
+            vec![format!("module-cycle {}", members.join(","))]
+        };
+        assert_eq!(
+            variant_keys(family, None),
+            cycle(&["kinds", "socket"]),
+            "{family}"
+        );
+        // Through a relay, three; moved away, or only tests making it, none.
+        assert_eq!(
+            variant_keys(family, Some("relayed")),
+            cycle(&["kinds", "limits", "socket"]),
+            "{family}"
+        );
+        for variant in ["moved", "for_tests"] {
+            assert_eq!(
+                variant_keys(family, Some(variant)),
+                NONE,
+                "{family} {variant}"
+            );
+        }
+    }
+    for family in ["kt_clean", "java_clean"] {
+        let clean = run(&project(family, None, family), &[]);
+        assert_eq!(clean.code, Some(0), "{}", clean.stderr);
+        assert!(
+            clean.stdout.contains("deslop-please: ok"),
+            "{}",
+            clean.stdout
+        );
+        assert_eq!(variant_keys(family, None), NONE, "{family}");
+    }
+}
+
+#[test]
+fn a_long_kotlin_or_java_file_and_a_wide_directory_are_reported() {
+    for (family, file, directory, extension) in [
+        (
+            "kt_clean",
+            "clean/src/main/kotlin/clean/socket/Socket.kt",
+            "clean/src/main/kotlin/clean/many",
+            "kt",
+        ),
+        (
+            "java_clean",
+            "clean/src/main/java/clean/socket/Socket.java",
+            "clean/src/main/java/clean/many",
+            "java",
+        ),
+    ] {
+        let root = project(family, None, &format!("{family}-layout"));
+        let original = std::fs::read_to_string(root.join(file)).unwrap();
+        // 2,000 lines, and 15 files: at the most, not past it.
+        let padded = format!(
+            "{original}{}",
+            "\n".repeat(2_000 - original.lines().count())
+        );
+        std::fs::write(root.join(file), &padded).unwrap();
+        for n in 1..=15 {
+            write(&root, &format!("{directory}/part{n}.{extension}"), "");
+        }
+        assert_eq!(keys(&root, &[]), NONE, "{family}");
+
+        write(&root, &format!("{directory}/part16.{extension}"), "");
+        std::fs::write(root.join(file), format!("{padded}\n")).unwrap();
+        assert_eq!(
+            keys(&root, &[]),
+            [
+                format!("long-file {file}"),
+                format!("wide-directory {directory}/")
+            ],
+            "{family}"
+        );
+    }
+}
+
+#[test]
+fn a_source_set_is_read_when_named_and_a_tree_without_gradle_needs_the_language_named() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("languages")
+        .join("flavors");
+    let _ = std::fs::remove_dir_all(&root);
+    write(&root, "app/build.gradle.kts", "plugins { java }\n");
+    // `main` alone names `app.cycle`, which only the flavor's source set holds.
+    write(
+        &root,
+        "app/src/main/kotlin/app/main/Used.kt",
+        "package app.main\n\nimport app.cycle.Cycle\n\nclass Used(val cycle: Cycle? = null)\n",
+    );
+    write(
+        &root,
+        "app/src/flavorOne/kotlin/app/cycle/Cycle.kt",
+        "package app.cycle\n\nimport app.main.Used\n\nclass Cycle(val used: Used)\n",
+    );
+    assert_eq!(keys(&root, &[]), NONE);
+    // Read together, the two types name each other: a cycle of the modules and of the types.
+    assert_eq!(
+        keys(&root, &["--source-set", "flavorOne"]),
+        [
+            "module-cycle app::cycle,app::main",
+            "tangle app::cycle::Cycle,app::main::Used"
+        ]
+    );
+    let unknown = run(&root, &["--source-set", "nope"]);
+    assert_eq!(unknown.code, Some(2));
+    assert!(
+        unknown.stderr.contains("--source-set nope"),
+        "{}",
+        unknown.stderr
+    );
+
+    let loose = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("languages")
+        .join("loose-jvm");
+    let _ = std::fs::remove_dir_all(&loose);
+    write(
+        &loose,
+        "a/A.kt",
+        "package a\n\nimport b.B\n\nclass A(val b: B? = null)\n",
+    );
+    write(
+        &loose,
+        "b/B.kt",
+        "package b\n\nimport a.A\n\nclass B(val a: A? = null)\n",
+    );
+    assert_eq!(run(&loose, &[]).code, Some(2));
+    // Either name takes the directory; the two types name each other, so it is a tangle too.
+    let expected = [
+        "module-cycle loose-jvm::a,loose-jvm::b",
+        "tangle loose-jvm::a::A,loose-jvm::b::B",
+    ];
+    assert_eq!(keys(&loose, &["--language", "kotlin"]), expected);
+    assert_eq!(keys(&loose, &["--language", "java"]), expected);
+}
