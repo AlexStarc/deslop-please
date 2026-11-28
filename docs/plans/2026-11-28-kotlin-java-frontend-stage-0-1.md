@@ -193,7 +193,7 @@ mod tests {
 - [ ] **Step 4: Run them to see them fail**
 
 Run: `cd /Users/a-starch/work/project/oss/deslop-spike && cargo test 2>&1 | tail -20`
-Expected: FAIL, `cannot find type \`File\``, and the same for `read_file`, `Graph` and `strongly_connected`. On the first build cargo's warnings about unused dependencies print last, so read the error lines and not only the tail.
+Expected: FAIL, `cannot find type `File``, and the same for `read_file`, `Graph` and `strongly_connected`. On the first build cargo's warnings about unused dependencies print last, so read the error lines and not only the tail.
 
 - [ ] **Step 5: Write the spike**
 
