@@ -52,7 +52,7 @@ struct Options {
     format: OutputFormat,
     /// `None` for every language found.
     language: Option<Language>,
-    /// The Gradle source sets to read besides `main`.
+    /// The source sets to check with `main`, when only some are wanted.
     source_sets: Vec<String>,
     configuration: Configuration,
 }
@@ -78,8 +78,10 @@ options:
                                check. Kotlin and Java are one family: either
                                keeps the Gradle modules and, where there is
                                none, takes the current directory
-  --source-set <name>          also read src/<name> of the Gradle modules,
-                               besides src/main; may be given more than once
+  --source-set <name>          check only the source sets named, each with
+                               src/main; may be given more than once. By default
+                               every source set of a Gradle module is checked,
+                               each with src/main on its own
   --allow <path>               suppress listed existing debt; new errors still fail
   --update-allow <path>        write current diagnostics to <path>
   --json                       write diagnostics as JSON to stdout
@@ -306,6 +308,9 @@ fn run(options: Options) -> Result<bool, Error> {
         return Err(Error::new(format!("{query}: no such crate or module")));
     }
     all.sort_by(|a, b| a.lint.cmp(&b.lint).then_with(|| a.key.cmp(&b.key)));
+    // A Gradle module is a project per source set, and `main` is in each: a
+    // finding of `main` is reported once.
+    all.dedup_by(|a, b| a.lint == b.lint && a.key == b.key);
 
     if let Some(path) = options.update_allow {
         let allow = AllowList::from_diagnostics(&all);

@@ -79,10 +79,10 @@ The index is cached like the Python one, under `$XDG_CACHE_HOME/deslop-please/` 
 One scheme for both languages, in the descriptors the decoder already parses:
 
 ```
-deslop-jvm kotlin hal/api `com.example.runqueue.queue`/
-deslop-jvm kotlin hal/api `com.example.runqueue.queue`/RunQueue#items.
-deslop-jvm kotlin hal/api `com.example.runqueue.queue`/RunQueue#push().
-deslop-jvm kotlin hal/api `com.example.runqueue.queue`/`push`().
+deslop-jvm kotlin shop/api `com.example.runqueue.queue`/
+deslop-jvm kotlin shop/api `com.example.runqueue.queue`/RunQueue#items.
+deslop-jvm kotlin shop/api `com.example.runqueue.queue`/RunQueue#push().
+deslop-jvm kotlin shop/api `com.example.runqueue.queue`/`push`().
 ```
 
 - The package field is the name of the Gradle module that declares the item, as defined under "Projects and source sets".
@@ -137,9 +137,9 @@ Not resolved, and reported as such:
 
 - A **project** is a Gradle module: a directory with `build.gradle` or `build.gradle.kts`. Each is checked on its own, as each Python or TypeScript package of a monorepo is. A field leaked from one module into another is not seen in this version.
 - A module's **name** is the path of its directory from the run's start directory, so two modules both called `ui` stay apart. When the module is the start directory itself, its name is the directory's own name, as `Project::name()` falls back to it. Whitespace becomes `-`, because a SCIP symbol ends a field at a space. The name is the project's name in the report and the package field of its symbols, and it is never empty: an empty field parses as no symbol, and the run would report nothing without an error.
-- **Kotlin and Java files of one module are one project and one model.** Kotlin code resolves a Java class of the same module, and the reverse, and `wide-directory` counts the module's files together. In the run's `checking` line the module is named `kotlin`, `java`, or both: `checking app (kotlin, java)`.
-- **Sources** are `src/main/java` and `src/main/kotlin`. `--source-set <name>`, which can be given more than once, adds `src/<name>`, so a product flavor is checked together with `main` and never with another flavor.
-- **Test code** is what the `test`, `androidTest` and `test*` source sets hold.
+- **Kotlin and Java files of one module are one project and one model.** Kotlin code resolves a Java class of the same module, and the reverse, and `wide-directory` counts the module's files together. In the run's `checking` line the module is named `kotlin`, `java`, or both: `checking app (kotlin, java)`. A source set's project is `checking app + demo (kotlin, java)`, and a finding that `main` gives is reported once, whichever of the module's projects hold it.
+- **Sources** are every source set's `java` and `kotlin` directories. A module is checked as one project per source set: `main` on its own, and each other source set, a product flavor's or a build type's, with `main`. Never two such source sets together, since the same class name can exist in several. `--source-set <name>`, which can be given more than once, narrows the run to the source sets named; by default all are checked, and `main` named alone gives `main` alone.
+- **Test code** is what the test source sets hold: those named `test`, `androidTest`, `testFixtures`, a variant's `testDemo` and `androidTestDemo`, and those ending in `Test` or `Tests`, as Kotlin multiplatform and Gradle name them, `commonTest` and `jvmTest`. A test source set goes with the source set it is named after, or with `main` when it names none.
 - **Without a manifest**, when `--language kotlin` or `--language java` is given and no Gradle module is found, the current directory is the project, with its `.kt` and `.java` files, as the port takes a folder of Python scripts asked for by name. This is how a `ya.make` tree is checked. `auto` does not do this: it finds Gradle modules only.
 - **Modules** are the Gradle module, then the package, then its sub-packages, named by `package` declarations and not by directories. A file with no `package` line belongs to the module's root.
 - The port's list of directories that hold no sources applies, `build` among them.
@@ -164,7 +164,7 @@ Scalars are primitives, boxed types, `String` and value types. `q.items` reads t
 
 ### Command line
 
-`--language kotlin` and `--language java` both keep the Gradle modules, and `auto` finds them below the start directory as it finds the other families. A module is one project with its Kotlin and Java files together, whichever name was given. When either name finds no Gradle module, the current directory is the project. `--source-set <name>` is new. It is an error when no Gradle module of the run has a `src/<name>` directory, and it does not apply to the other families.
+`--language kotlin` and `--language java` both keep the Gradle modules, and `auto` finds them below the start directory as it finds the other families. A module is one project with its Kotlin and Java files together, whichever name was given. When either name finds no Gradle module, the current directory is the project. `--source-set <name>` is new: it narrows the run to the source sets named, each checked with `main`. It is an error when no Gradle module of the run has a `src/<name>` directory, and it does not apply to the other families.
 
 ## Error handling
 
@@ -173,7 +173,7 @@ Scalars are primitives, boxed types, `String` and value types. `q.items` reads t
 - A file that cannot be read or decoded is an error naming its path, as for the other languages, and the run stops.
 - `--source-set` naming a directory that no Gradle module of the run has is an error, as an unknown language is.
 - The front end does not panic on input: it unwraps nothing that comes from a parsed file.
-- A Gradle module with no Kotlin or Java file in the chosen source sets is left out, as a project with no sources is now.
+- A project with no Kotlin or Java file in its source sets is left out, as a project with no sources is now: a module with no `main` is checked as its other source sets alone.
 
 ## Testing
 
@@ -204,7 +204,7 @@ Each stage ends with a report of what was measured.
 - **Grammar.** `tree-sitter-kotlin-ng` 1.1.0 dates from January 2025. Syntax it does not know becomes error nodes, and whatever stands inside them is missed. Stage 0 measures this before anything is built.
 - **Wrong references.** A heuristic can bind a name to the wrong symbol. The resolver writes a reference only when one symbol remains, and criterion 4 measures what slips through.
 - **Value types.** A data class that holds a mutable object is not a value type. A wrong decision in either direction makes a false finding or a missed one; the precision measurement covers it.
-- **Product flavors.** The same class name can exist in several flavors. A run checks `main` together with the source sets named, never two flavors at once.
+- **Product flavors.** The same class name can exist in several flavors. Each is checked with `main` on its own, never with another.
 - **Upstream.** The port is days old and rebases often. The branch starts from a pinned commit and takes the port's changes before a pull request.
 - **Dependencies.** The fork depends on tree-sitter, two grammars and what they need to build. The original's one-dependency property does not carry over.
 - **Scale.** The whole build the yardstick is part of has 25,549 files in `main`. It is not a criterion; its run time is reported once.

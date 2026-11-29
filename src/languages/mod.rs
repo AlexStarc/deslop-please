@@ -75,14 +75,26 @@ pub struct Project {
     /// Its source files, relative to `root`: those the model reads. Empty for
     /// Rust, whose files cargo knows.
     files: Vec<String>,
+    /// The source set this project reads with `main`, when it is not `main`'s
+    /// own project: a product flavor's or a build type's.
+    source_set: Option<String>,
 }
 
 impl Project {
-    /// `backend (python)`, `hal/api (kotlin, java)`, or `. (rust)` where the run started.
+    /// `backend (python)`, `shop/api + demo (kotlin, java)`, or `. (rust)` where
+    /// the run started.
     pub fn describe(&self) -> String {
         let place = self.prefix.trim_end_matches('/');
         let place = if place.is_empty() { "." } else { place };
-        format!("{place} ({})", self.languages())
+        match self.source_set() {
+            Some(source_set) => format!("{place} + {source_set} ({})", self.languages()),
+            None => format!("{place} ({})", self.languages()),
+        }
+    }
+
+    /// The source set read with `main` in this project, if it is not `main`'s own.
+    pub fn source_set(&self) -> Option<&str> {
+        self.source_set.as_deref()
     }
 
     /// `python`, or `kotlin, java` for a Gradle module that holds both.
@@ -306,6 +318,30 @@ mod tests {
         }
         let projects = detect(&root, None, &[]).unwrap();
         assert_eq!(projects[0].describe(), ". (kotlin, java)");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_project_of_a_source_set_names_it_in_its_line() {
+        let root = std::env::temp_dir().join(format!("{TOOL}-jvm-flavors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in [
+            "build.gradle",
+            "src/main/kotlin/x/A.kt",
+            "src/demo/kotlin/x/B.kt",
+            "src/demo/java/x/C.java",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let lines: Vec<String> = detect(&root, None, &[])
+            .unwrap()
+            .into_iter()
+            .map(|project| project.describe())
+            .collect();
+        // `main` first, then each source set with it; a source set's languages are its own, with `main`'s.
+        assert_eq!(lines, [". (kotlin)", ". + demo (kotlin, java)"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

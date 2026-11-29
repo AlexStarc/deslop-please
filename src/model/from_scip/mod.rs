@@ -1027,9 +1027,15 @@ fn is_test_file(syntax: Syntax, path: &str) -> bool {
     }
 }
 
-/// Whether a Gradle source set holds tests: `test`, `androidTest`, `testFixtures`.
+/// Whether a Gradle source set holds tests: `test`, `androidTest`, `testFixtures`,
+/// a variant's `testDemo` or `androidTestDemo`, and the names that end in `Test`
+/// or `Tests`, as Kotlin multiplatform and Gradle give them: `commonTest`,
+/// `jvmTest`, `androidUnitTest`.
 pub fn is_test_source_set(set: &str) -> bool {
-    set == "androidTest" || set.starts_with("test")
+    set.starts_with("test")
+        || set.starts_with("androidTest")
+        || set.ends_with("Test")
+        || set.ends_with("Tests")
 }
 
 /// Modules of tests by their names, as files of tests are by theirs.
@@ -1148,6 +1154,17 @@ mod tests {
             assert!(is_test_file(syntax, "src/test/java/a/T.kt"));
             assert!(is_test_file(syntax, "src/androidTest/kotlin/a/T.kt"));
             assert!(is_test_file(syntax, "src/testFixtures/java/a/T.kt"));
+            // A variant's tests, and the names Kotlin multiplatform and Gradle give them.
+            assert!(is_test_file(syntax, "src/testDemo/java/a/T.kt"));
+            assert!(is_test_file(syntax, "src/androidTestDemo/java/a/T.kt"));
+            assert!(is_test_file(syntax, "src/commonTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/jvmTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/androidUnitTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/integrationTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/unitTests/kotlin/a/T.kt"));
+            // A source set that only ends like one, in another case, is no test's.
+            assert!(!is_test_file(syntax, "src/latest/kotlin/a/T.kt"));
+            assert!(!is_test_file(syntax, "src/demo/kotlin/a/T.kt"));
             assert!(!is_test_file(syntax, "src/main/java/com/x/testing/T.kt"));
             assert!(!is_test_module(syntax, "test"));
         }

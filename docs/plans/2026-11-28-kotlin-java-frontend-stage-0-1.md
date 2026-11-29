@@ -5735,7 +5735,7 @@ In `src/languages/mod.rs`: `mod jvm;` with the other modules, `pub use jvm::JvmB
 In `src/languages/mod.rs`, `describe` names both languages of a module:
 
 ```rust
-    /// `backend (python)`, `hal/api (kotlin, java)`, or `. (rust)` where the run started.
+    /// `backend (python)`, `shop/api + demo (kotlin, java)`, or `. (rust)` where the run started.
     pub fn describe(&self) -> String {
         let place = self.prefix.trim_end_matches('/');
         let place = if place.is_empty() { "." } else { place };
@@ -6550,7 +6550,7 @@ Known limits of the text reader, which stage 1's result does not depend on. Late
 - Three `unreachable!` arms are kept right by the guard above them, in `file_module_path`, `is_test_file` and `is_test_module`.
 - `mark_methods`'s arm for the two languages has no unit test of its own: no test of this plan builds a model from a hand-made index.
 - The line of `build` that lets a document choose its own syntax (Task 1.2) changes nothing yet: every arm of the text reader groups Kotlin with Java, so no test can see the line removed. The spec asks for it, and it first shows when an arm tells the two languages apart, in stage 3 with Java field types; the test for it belongs there.
-- Test code is what the `test`, `androidTest` and `test*` source sets hold, as the spec says. A source set such as `commonTest` or `jvmTest` is read as production code unless the spec's rule is widened.
+- Test code is what the `test`, `androidTest` and `test*` source sets hold, as the spec said when the stage ran. Resolved on 2026-11-29, below.
 
 ## What stage 1 already reports, for the next plan
 
@@ -6561,6 +6561,18 @@ Stage 1 resolves type names, bare names, `this.member`, and `Type.member` chains
 - `field-leak` cannot be reported: no field that is not a constant is declared.
 
 Stage 2's plan starts from this baseline, not from nothing.
+
+## Added after the stage, on 2026-11-29
+
+The user asked for two changes to source sets, and both are in the spec and the code:
+
+- Every source set of a Gradle module is checked by default, each with `main` on its own, never two together. A module is a project per source set: `split` in `detect.rs`; the line of such a project is `app + demo (kotlin, java)`; a finding that `main` gives is reported once, since `run` drops the second of a kind and a key.
+- Test source sets are those that start with `test` or `androidTest`, and those that end in `Test` or `Tests`. A test source set goes with the source set it is named after, `testDemo` with `demo`, or with `main`.
+- `--source-set` narrows the run to the source sets named; `main` named alone gives what the run read during the stage.
+
+The code blocks of Tasks 1.8, 1.9 and 1.10 show the source sets as the stage had them. The repository's code is the truth for what followed.
+
+The first run of CI, on the pull request, found what no local run could: the tool on its own code reported a tangle, `Project::model` using `JvmBuild` and `JvmBuild::new` using `Project`. `model` takes the index's bytes now.
 
 What the walkers handle that an earlier review got wrong: Java's try-with-resources names its variable in a `resource` node of its own, and an `instanceof` binding is the `name` of its `instanceof_expression`. The Java walker skips both as names and collects both as locals.
 

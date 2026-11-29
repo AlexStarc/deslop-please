@@ -53,17 +53,15 @@ const PYTHON_MANIFESTS: [&str; 5] = [
 const GRADLE_MANIFESTS: [&str; 2] = ["build.gradle", "build.gradle.kts"];
 
 /// The projects below `start`, of `language` or of every language. A Gradle
-/// module's files are those of `main`, of the tests' source sets, and of the
-/// source sets named in `source_sets`.
+/// module is a project per source set: `main` with the tests that are no other
+/// source set's, and each other source set with `main` and its own tests. Only
+/// the source sets named in `source_sets` are read when any is named.
 pub fn detect(
     start: &Path,
     language: Option<Language>,
     source_sets: &[String],
 ) -> Result<Vec<Project>, Error> {
-    let mut found = Found {
-        selected: source_sets.to_vec(),
-        ..Found::default()
-    };
+    let mut found = Found::default();
     let rust_around = cargo_around(start);
     if rust_around {
         found.projects.push(Project {
@@ -71,6 +69,7 @@ pub fn detect(
             root: start.to_owned(),
             prefix: String::new(),
             files: Vec::new(),
+            source_set: None,
         });
     }
     let owners = Owners {
@@ -94,6 +93,17 @@ pub fn detect(
             )));
         }
     }
+    // A Gradle module is a project per source set.
+    projects = projects
+        .into_iter()
+        .flat_map(|project| {
+            if project.language.is_jvm() {
+                split(project, source_sets)
+            } else {
+                vec![project]
+            }
+        })
+        .collect();
     if let Some(language) = language {
         // Kotlin and Java are one family: either name keeps the Gradle modules.
         projects.retain(|project| {
@@ -104,6 +114,8 @@ pub fn detect(
             projects.extend(loose_project(start, language)?);
         }
     }
+    // The sort is stable: a module keeps `main`'s project first, then its
+    // source sets by name, as `split` lists them.
     projects.sort_by(|a, b| (&a.prefix, a.language).cmp(&(&b.prefix, b.language)));
     if projects.is_empty() {
         return Err(nothing_found(start, language));
@@ -144,8 +156,6 @@ struct Found {
     /// By the index each was found at; a project's files are added as the
     /// walk passes them.
     projects: Vec<Project>,
-    /// The source sets named with `--source-set`.
-    selected: Vec<String>,
     /// Every source set directory a Gradle module below has.
     source_sets: BTreeSet<String>,
     /// A project with no manifest, which takes every file below it.
@@ -225,6 +235,7 @@ impl Found {
             root: root.to_owned(),
             prefix: prefix(start, root),
             files: Vec::new(),
+            source_set: None,
         });
         self.projects.len() - 1
     }
@@ -255,7 +266,7 @@ impl Found {
         // no manifest takes every file.
         if matches!(family, Family::Kotlin | Family::Java)
             && !self.loose
-            && !in_source_set(&parts, &self.selected)
+            && !in_a_source_set(&parts)
         {
             return;
         }
@@ -312,16 +323,81 @@ fn loose_project(start: &Path, language: Language) -> Result<Option<Project>, Er
     Ok((wanted && has_sources(&project)).then_some(project))
 }
 
-/// Whether a Gradle module's file is in a source set the run reads: `main`,
-/// one named with `--source-set`, or one of tests'. Under `src/<set>/java` or
-/// `src/<set>/kotlin`.
-fn in_source_set(parts: &[Cow<'_, str>], selected: &[String]) -> bool {
-    parts.len() >= 4
-        && &*parts[0] == "src"
-        && matches!(&*parts[2], "java" | "kotlin")
-        && (&*parts[1] == "main"
-            || crate::model::is_test_source_set(&parts[1])
-            || selected.iter().any(|set| set == &*parts[1]))
+/// Whether a Gradle module's file is under a source set's `java` or `kotlin`
+/// directory, `src/<set>/java` or `src/<set>/kotlin`, whatever the source set.
+fn in_a_source_set(parts: &[Cow<'_, str>]) -> bool {
+    parts.len() >= 4 && &*parts[0] == "src" && matches!(&*parts[2], "java" | "kotlin")
+}
+
+/// The source set a file of a Gradle module is in: `src/<set>/java/..` reads `<set>`.
+fn source_set_of(file: &str) -> &str {
+    file.split('/').nth(1).unwrap_or("")
+}
+
+/// The projects a Gradle module is checked as. Each source set that is neither
+/// `main` nor a test's is read with `main` on its own, never with another such
+/// source set, since the same name may be declared in several of them. A test
+/// source set goes with the source set it is named after, `testDemo` with
+/// `demo`, or with `main` when it names none. When `selected` names source
+/// sets, only theirs are read.
+fn split(module: Project, selected: &[String]) -> Vec<Project> {
+    let is_test = crate::model::is_test_source_set;
+    let sets: BTreeSet<&str> = module
+        .files
+        .iter()
+        .map(|file| source_set_of(file))
+        .collect();
+    let tests_of = |tests: &str| -> Option<String> {
+        let named = tests
+            .strip_prefix("androidTest")
+            .or_else(|| tests.strip_prefix("test"))?;
+        // `testDemo` names `demo`: the source set's own name, a small first letter.
+        let mut letters = named.chars();
+        let first = letters.next()?.to_ascii_lowercase();
+        let named = format!("{first}{}", letters.as_str());
+        (sets.contains(named.as_str()) && !is_test(&named)).then_some(named)
+    };
+    let project = |source_set: Option<String>, files: Vec<String>| Project {
+        language: module.language,
+        root: module.root.clone(),
+        prefix: module.prefix.clone(),
+        files,
+        source_set,
+    };
+    let mut projects = Vec::new();
+    // `main` with the tests that are nobody's, in the walk's order.
+    let base: Vec<String> = module
+        .files
+        .iter()
+        .filter(|file| {
+            let set = source_set_of(file);
+            set == "main" || (is_test(set) && tests_of(set).is_none())
+        })
+        .cloned()
+        .collect();
+    if !base.is_empty() {
+        projects.push(project(None, base));
+    }
+    // Each other source set with `main` and its own tests, by name.
+    for set in &sets {
+        if *set == "main" || is_test(set) {
+            continue;
+        }
+        if !selected.is_empty() && !selected.iter().any(|wanted| *wanted == *set) {
+            continue;
+        }
+        let files: Vec<String> = module
+            .files
+            .iter()
+            .filter(|file| {
+                let of = source_set_of(file);
+                of == "main" || of == *set || tests_of(of).as_deref() == Some(*set)
+            })
+            .cloned()
+            .collect();
+        projects.push(project(Some((*set).to_owned()), files));
+    }
+    projects
 }
 
 /// Whether `project` has sources of its own: files other than its tools'
@@ -540,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gradle_module_is_a_project_with_its_kotlin_and_java_files_in_the_source_sets_selected() {
+    fn a_gradle_module_is_a_project_per_source_set_each_with_main_and_its_own_tests() {
         let root = tree(
             "gradle",
             &[
@@ -550,59 +626,197 @@ mod tests {
                 ("app/src/main/res/values/strings.xml", ""),
                 // A Kotlin file outside `java` or `kotlin` is no source.
                 ("app/src/main/other/E.kt", "package com.x\n"),
-                ("app/src/flavorOne/java/com/x/C.kt", "package com.x\n"),
+                // A product flavor, and the tests that are named after it.
+                ("app/src/demo/java/com/x/C.kt", "package com.x\n"),
+                ("app/src/testDemo/java/com/x/DemoTest.kt", "package com.x\n"),
                 ("app/src/test/java/com/x/ATest.kt", "package com.x\n"),
                 ("app/src/androidTest/java/com/x/D.kt", "package com.x\n"),
+                // A test source set that names no other source set: `main`'s.
+                ("app/src/commonTest/kotlin/com/x/CT.kt", "package com.x\n"),
                 ("app/build/generated/source/C.kt", "package com.x\n"),
                 ("lib/build.gradle", "plugins { java }\n"),
                 ("lib/src/main/java/com/y/Y.kt", "package com.y\n"),
+                // A build type is a source set of its own.
+                ("lib/src/debug/kotlin/com/y/Z.kt", "package com.y\n"),
+                ("lib/src/preview/kotlin/com/y/P.kt", "package com.y\n"),
                 ("only/build.gradle", "plugins { java }\n"),
                 ("only/src/main/java/com/z/Z.java", "package com.z;\n"),
+                // A module with no `main` at all.
+                ("mini/build.gradle", "plugins { java }\n"),
+                ("mini/src/demo/java/com/m/M.kt", "package com.m\n"),
             ],
         );
         let projects = |sets: &[String]| {
             detect(&root, None, sets)
                 .unwrap()
                 .into_iter()
-                .map(|p| (p.prefix.clone(), p.language, p.files.clone()))
+                .map(|p| {
+                    (
+                        p.prefix.clone(),
+                        p.source_set().map(str::to_owned),
+                        p.language,
+                        p.files.clone(),
+                    )
+                        .clone()
+                })
                 .collect::<Vec<_>>()
         };
+        let app_main = || {
+            vec![
+                "src/main/java/com/x/A.kt".to_owned(),
+                "src/main/kotlin/com/x/B.java".to_owned(),
+            ]
+        };
+        let base_tests = || {
+            vec![
+                "src/androidTest/java/com/x/D.kt".to_owned(),
+                "src/commonTest/kotlin/com/x/CT.kt".to_owned(),
+                "src/test/java/com/x/ATest.kt".to_owned(),
+            ]
+        };
+        let with = |mut files: Vec<String>, more: Vec<String>| {
+            files.extend(more);
+            let mut all = files;
+            all.sort();
+            all
+        };
+        // By default every source set is read, each with `main` on its own, never two together.
+        // The tests go with the source set they are named after.
         assert_eq!(
             projects(&[]),
             [
                 (
                     "app/".to_owned(),
+                    None,
                     Language::Kotlin,
-                    // In the walk's order: `androidTest`, `main`, `test`.
+                    // In the walk's order: `androidTest`, `commonTest`, `main`, `test`.
                     vec![
                         "src/androidTest/java/com/x/D.kt".to_owned(),
+                        "src/commonTest/kotlin/com/x/CT.kt".to_owned(),
                         "src/main/java/com/x/A.kt".to_owned(),
                         "src/main/kotlin/com/x/B.java".to_owned(),
                         "src/test/java/com/x/ATest.kt".to_owned(),
                     ]
                 ),
                 (
+                    "app/".to_owned(),
+                    Some("demo".to_owned()),
+                    Language::Kotlin,
+                    vec![
+                        "src/demo/java/com/x/C.kt".to_owned(),
+                        "src/main/java/com/x/A.kt".to_owned(),
+                        "src/main/kotlin/com/x/B.java".to_owned(),
+                        "src/testDemo/java/com/x/DemoTest.kt".to_owned(),
+                    ]
+                ),
+                (
                     "lib/".to_owned(),
+                    None,
                     Language::Kotlin,
                     vec!["src/main/java/com/y/Y.kt".to_owned()]
+                ),
+                (
+                    "lib/".to_owned(),
+                    Some("debug".to_owned()),
+                    Language::Kotlin,
+                    vec![
+                        "src/debug/kotlin/com/y/Z.kt".to_owned(),
+                        "src/main/java/com/y/Y.kt".to_owned()
+                    ]
+                ),
+                // A module's source sets are its projects by name.
+                (
+                    "lib/".to_owned(),
+                    Some("preview".to_owned()),
+                    Language::Kotlin,
+                    vec![
+                        "src/main/java/com/y/Y.kt".to_owned(),
+                        "src/preview/kotlin/com/y/P.kt".to_owned()
+                    ]
+                ),
+                // With no `main`, the module is its other source set alone.
+                (
+                    "mini/".to_owned(),
+                    Some("demo".to_owned()),
+                    Language::Kotlin,
+                    vec!["src/demo/java/com/m/M.kt".to_owned()]
                 ),
                 // A module is Java until a Kotlin file is found in it.
                 (
                     "only/".to_owned(),
+                    None,
                     Language::Java,
                     vec!["src/main/java/com/z/Z.java".to_owned()]
                 ),
             ]
         );
-        let flavor = vec!["flavorOne".to_owned()];
-        assert!(
-            projects(&flavor)[0]
-                .2
-                .contains(&"src/flavorOne/java/com/x/C.kt".to_owned())
+        // `--source-set` narrows the run to the source sets named. The tests of a source set
+        // left out are left out with it.
+        let only_demo = [
+            (
+                "app/".to_owned(),
+                None,
+                Language::Kotlin,
+                with(app_main(), base_tests()),
+            ),
+            (
+                "app/".to_owned(),
+                Some("demo".to_owned()),
+                Language::Kotlin,
+                vec![
+                    "src/demo/java/com/x/C.kt".to_owned(),
+                    "src/main/java/com/x/A.kt".to_owned(),
+                    "src/main/kotlin/com/x/B.java".to_owned(),
+                    "src/testDemo/java/com/x/DemoTest.kt".to_owned(),
+                ],
+            ),
+            (
+                "lib/".to_owned(),
+                None,
+                Language::Kotlin,
+                vec!["src/main/java/com/y/Y.kt".to_owned()],
+            ),
+            (
+                "mini/".to_owned(),
+                Some("demo".to_owned()),
+                Language::Kotlin,
+                vec!["src/demo/java/com/m/M.kt".to_owned()],
+            ),
+            (
+                "only/".to_owned(),
+                None,
+                Language::Java,
+                vec!["src/main/java/com/z/Z.java".to_owned()],
+            ),
+        ];
+        assert_eq!(projects(&["demo".to_owned()]), only_demo);
+        // `main` named gives `main` alone with its tests, which is what the run read at first.
+        assert_eq!(
+            projects(&["main".to_owned()]),
+            [
+                (
+                    "app/".to_owned(),
+                    None,
+                    Language::Kotlin,
+                    with(base_tests(), app_main())
+                ),
+                (
+                    "lib/".to_owned(),
+                    None,
+                    Language::Kotlin,
+                    vec!["src/main/java/com/y/Y.kt".to_owned()]
+                ),
+                (
+                    "only/".to_owned(),
+                    None,
+                    Language::Java,
+                    vec!["src/main/java/com/z/Z.java".to_owned()]
+                ),
+            ]
         );
-        // Either name keeps a module that has Kotlin and Java both.
-        assert_eq!(detect(&root, Some(Language::Java), &[]).unwrap().len(), 3);
-        assert_eq!(detect(&root, Some(Language::Kotlin), &[]).unwrap().len(), 3);
+        // Either name keeps every project of the modules.
+        assert_eq!(detect(&root, Some(Language::Java), &[]).unwrap().len(), 7);
+        assert_eq!(detect(&root, Some(Language::Kotlin), &[]).unwrap().len(), 7);
         // A source set that no module has is an error.
         let error = detect(&root, None, &["nope".to_owned()])
             .err()

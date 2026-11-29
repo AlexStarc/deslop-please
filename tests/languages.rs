@@ -776,26 +776,48 @@ fn a_source_set_is_read_when_named_and_a_tree_without_gradle_needs_the_language_
         .join("flavors");
     let _ = std::fs::remove_dir_all(&root);
     write(&root, "app/build.gradle.kts", "plugins { java }\n");
-    // `main` alone names `app.cycle`, which only the flavor's source set holds.
+    // `main` alone names `app.cycle`, which only the flavor's source set holds. The file is
+    // long enough to be reported: `main` is read by every project of its module.
     write(
         &root,
         "app/src/main/kotlin/app/main/Used.kt",
-        "package app.main\n\nimport app.cycle.Cycle\n\nclass Used(val cycle: Cycle? = null)\n",
+        &format!(
+            "package app.main\n\nimport app.cycle.Cycle\n\nclass Used(val cycle: Cycle? = null){}\n",
+            "\n".repeat(2_000)
+        ),
     );
     write(
         &root,
         "app/src/flavorOne/kotlin/app/cycle/Cycle.kt",
         "package app.cycle\n\nimport app.main.Used\n\nclass Cycle(val used: Used)\n",
     );
-    assert_eq!(keys(&root, &[]), NONE);
-    // Read together, the two types name each other: a cycle of the modules and of the types.
-    assert_eq!(
-        keys(&root, &["--source-set", "flavorOne"]),
-        [
-            "module-cycle app::cycle,app::main",
-            "tangle app::cycle::Cycle,app::main::Used"
-        ]
+    // By default the flavor's source set is read too, on its own with `main`: the two types
+    // name each other, a cycle of the modules and of the types.
+    let expected = [
+        "long-file app/src/main/kotlin/app/main/Used.kt",
+        "module-cycle app::cycle,app::main",
+        "tangle app::cycle::Cycle,app::main::Used",
+    ];
+    assert_eq!(keys(&root, &[]), expected);
+    // The line of the flavor's project names the source set.
+    let flavored = run(&root, &[]);
+    assert!(
+        flavored
+            .stderr
+            .contains("checking app + flavorOne (kotlin)"),
+        "{}",
+        flavored.stderr
     );
+    // `main` alone does not know the flavor's type.
+    assert_eq!(
+        keys(&root, &["--source-set", "main"]),
+        ["long-file app/src/main/kotlin/app/main/Used.kt"]
+    );
+    // A finding of `main` is reported once, though the flavor's project holds it too:
+    // the report has one long file, and one cycle.
+    let report = run(&root, &[]).stdout;
+    assert_eq!(report.matches("error[long-file]").count(), 1, "{report}");
+    assert_eq!(report.matches("error[module-cycle]").count(), 1, "{report}");
     let unknown = run(&root, &["--source-set", "nope"]);
     assert_eq!(unknown.code, Some(2));
     assert!(

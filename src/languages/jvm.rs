@@ -3,6 +3,7 @@
 //! whole build. Kept in the cache like the other indexers' indexes, and read
 //! again when a source file or the front end changes.
 
+use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
@@ -32,18 +33,9 @@ impl JvmBuild {
         source_sets: &[String],
         projects: &[Project],
     ) -> Result<Option<JvmBuild>, Error> {
-        let mut files: Vec<File> = Vec::new();
-        let mut modules = 0;
-        for project in projects.iter().filter(|project| project.language.is_jvm()) {
-            modules += 1;
-            let module = project.name();
-            for file in &project.files {
-                let on_disk = project.root.join(file);
-                let text = std::fs::read_to_string(&on_disk)
-                    .map_err(|e| Error::new(format!("{}: {e}", on_disk.display())))?;
-                files.push((module.clone(), format!("{}{file}", project.prefix), text));
-            }
-        }
+        let files = files_of(projects)?;
+        let modules: BTreeSet<&String> = files.iter().map(|(module, _, _)| module).collect();
+        let modules = modules.len();
         if files.is_empty() {
             return Ok(None);
         }
@@ -105,6 +97,27 @@ impl JvmBuild {
             );
         }
     }
+}
+
+/// The files of the JVM projects, each once, in the projects' order: `main` is
+/// read by every project of its module.
+fn files_of(projects: &[Project]) -> Result<Vec<File>, Error> {
+    let mut files: Vec<File> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for project in projects.iter().filter(|project| project.language.is_jvm()) {
+        let module = project.name();
+        for file in &project.files {
+            let path = format!("{}{file}", project.prefix);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let on_disk = project.root.join(file);
+            let text = std::fs::read_to_string(&on_disk)
+                .map_err(|e| Error::new(format!("{}: {e}", on_disk.display())))?;
+            files.push((module.clone(), path, text));
+        }
+    }
+    Ok(files)
 }
 
 /// Where the index of a run is kept: each start directory and selection of
@@ -191,6 +204,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&at);
         std::fs::create_dir_all(&at).unwrap();
         at
+    }
+
+    #[test]
+    fn a_file_is_indexed_once_however_many_projects_of_its_module_read_it() {
+        let root =
+            std::env::temp_dir().join(format!("{TOOL}-jvm-flavors-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for file in [
+            "app/build.gradle",
+            "app/src/main/kotlin/x/A.kt",
+            "app/src/demo/kotlin/x/B.kt",
+            "app/src/test/kotlin/x/ATest.kt",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "package x\n").unwrap();
+        }
+        let projects = super::super::detect(&root, None, &[]).unwrap();
+        assert_eq!(projects.len(), 2);
+        // `main` is read by both projects, and indexed once: in the walk's order, tests included.
+        let files = files_of(&projects).unwrap();
+        let paths: Vec<&str> = files.iter().map(|(_, path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "app/src/main/kotlin/x/A.kt",
+                "app/src/test/kotlin/x/ATest.kt",
+                "app/src/demo/kotlin/x/B.kt"
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
