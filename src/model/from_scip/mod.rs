@@ -733,6 +733,19 @@ impl<'a> Builder<'a> {
                 Some(Named::Item(item)) => {
                     let named = &self.items[item.index()];
                     match named.kind {
+                        // Reached into, `keys.size`: the body does more than
+                        // name the field. Rust and TypeScript name what they
+                        // reach for, and the loop below sees it; the members
+                        // of a platform's types, `size` here, are in no index.
+                        ItemKind::Field
+                            if named.parent == own
+                                && unit
+                                    .text
+                                    .member_after(occurrence.range.start, false)
+                                    .is_some() =>
+                        {
+                            return None;
+                        }
                         ItemKind::Field if named.parent == own => {
                             fields.push(item);
                             if unit.text.access(occurrence.range.start) == Access::Write {

@@ -597,6 +597,56 @@ mod tests {
         );
     }
 
+    /// The model the lints read, of Kotlin files of the module `inv`: the
+    /// front end's index read by the port's decoder.
+    fn model(texts: &[&str]) -> crate::model::Model {
+        let paths: Vec<String> = (0..texts.len())
+            .map(|at| format!("src/main/kotlin/File{at}.kt"))
+            .collect();
+        let sources: Vec<Source> = texts
+            .iter()
+            .zip(&paths)
+            .map(|(text, path)| Source {
+                module: "inv",
+                path,
+                text,
+            })
+            .collect();
+        let indexed = index(&sources);
+        assert!(indexed.unparsed.is_empty(), "{:?}", indexed.unparsed);
+        let index = crate::scip::read(&indexed.bytes).unwrap();
+        let files: Vec<String> = index
+            .documents
+            .iter()
+            .map(|document| document.path.to_string())
+            .collect();
+        // The project's syntax is Java's, as a module asked for by that name
+        // is read with: each Kotlin document reads its own.
+        crate::model::build_from_scip(
+            &index,
+            crate::model::Syntax::Java,
+            "inv",
+            "",
+            &files,
+            // Each document's text, as the run reads it from its file.
+            |path| {
+                let at = paths.iter().position(|known| known == path).unwrap();
+                Ok(texts[at].to_owned())
+            },
+        )
+        .unwrap()
+    }
+
+    /// The item called `name`.
+    fn item(model: &crate::model::Model, name: &str) -> crate::model::ItemId {
+        let at = model
+            .items
+            .iter()
+            .position(|item| item.name == name)
+            .unwrap_or_else(|| panic!("no item {name}"));
+        crate::model::ItemId::new(at)
+    }
+
     /// Package and declaration of every reference starting at this token.
     fn targets<'a>(document: &crate::scip::Document<'a>, line: u32, column: u32) -> Vec<&'a str> {
         document
@@ -712,5 +762,86 @@ class Host {
         );
         assert_eq!(targets(doc, 11, 12), ["`inv`/Host#`push`()."]);
         assert_eq!(targets(doc, 14, 17), ["`inv`/Host#`push`()."]);
+    }
+
+    #[test]
+    fn the_model_reads_a_kotlin_expression_body_as_a_function_s_body() {
+        use crate::model::{ItemKind, Wrapper};
+        let model = model(&[
+            "package inv\n\nclass Store(private val most: Int) {\n    private val keys = mutableListOf<Int>()\n\n    fun limit(): Int = most\n\n    fun twice(): Int = most * 2\n\n    fun count(): Int = keys.size\n\n    fun size(): Int = count()\n}\n",
+        ]);
+        // A parameter of a primary constructor that is `val` is a field, and a method is a function.
+        assert_eq!(
+            model.items[item(&model, "Store::most").index()].kind,
+            ItemKind::Field
+        );
+        assert_eq!(
+            model.items[item(&model, "Store::limit").index()].kind,
+            ItemKind::Function
+        );
+        // A body that only names a field of its class is an accessor of it.
+        let most = item(&model, "Store::most");
+        assert_eq!(
+            model.wrappers.get(&item(&model, "Store::limit")),
+            Some(&Wrapper::Accessor {
+                lent: Vec::new(),
+                copied: vec![most],
+                to_read: true,
+            })
+        );
+        // One that computes is no wrapper, one that reaches into a field is no
+        // accessor, and one that only calls another function forwards to it.
+        assert!(!model.wrappers.contains_key(&item(&model, "Store::twice")));
+        let count = item(&model, "Store::count");
+        let keys = item(&model, "Store::keys");
+        assert!(!model.wrappers.contains_key(&count));
+        assert!(
+            model
+                .references
+                .iter()
+                .any(|reference| { reference.holder == Some(count) && reference.item == keys })
+        );
+        assert_eq!(
+            model.wrappers.get(&item(&model, "Store::size")),
+            Some(&Wrapper::Forwarder {
+                target: item(&model, "Store::count"),
+                fields: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_type_s_name_called_is_its_constructor_to_the_model() {
+        use crate::graph::Graph;
+        use crate::model::ItemKind;
+        let model = model(&[
+            "package inv\n\nclass Store(private val most: Int) {\n    fun limit(): Int = most\n}\n\nfun run(): Int {\n    val store = Store(8)\n    return store.limit()\n}\n",
+        ]);
+        let constructor = item(&model, "Store::<constructor>");
+        // A constructor makes an instance and takes none.
+        assert_eq!(model.items[constructor.index()].kind, ItemKind::Function);
+        assert!(!model.items[constructor.index()].takes_self);
+        assert!(model.items[item(&model, "Store::limit").index()].takes_self);
+        let run = item(&model, "run");
+        let used_by = |name: &str| {
+            let used = item(&model, name);
+            model
+                .references
+                .iter()
+                .any(|reference| reference.item == used && reference.holder == Some(run))
+        };
+        // `Store(8)` uses the constructor, and `store.limit()` the method: its
+        // type is what made `store`.
+        assert!(used_by("Store::<constructor>"));
+        assert!(used_by("Store::limit"));
+        assert!(!used_by("Store"));
+        // A call of an accessor that only copies a scalar is a read of it.
+        let graph = Graph::new(&model);
+        assert!(
+            graph
+                .uses
+                .iter()
+                .any(|usage| usage.item == item(&model, "Store::most") && usage.copies)
+        );
     }
 }

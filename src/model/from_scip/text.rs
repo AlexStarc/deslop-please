@@ -619,7 +619,7 @@ impl Text {
                 }
                 Some((start, end))
             }
-            Syntax::Script | Syntax::Kotlin | Syntax::Java => {
+            Syntax::Script => {
                 let arrow = (after_parameters..end).find(|&i| self.is(i, "=>"));
                 let brace = (after_parameters..end).find(|&i| self.is(i, "{"));
                 match (arrow, brace) {
@@ -634,6 +634,20 @@ impl Text {
                     (_, Some(brace)) => Some((brace + 1, self.matching(brace)?)),
                     _ => None,
                 }
+            }
+            Syntax::Kotlin | Syntax::Java => {
+                // To the brace of a block, or in Kotlin to the `=` of an
+                // expression body: `fun size() = items.size`. What a return
+                // type writes between holds neither.
+                for i in after_parameters..end {
+                    if self.is(i, "{") {
+                        return Some((i + 1, self.matching(i)?));
+                    }
+                    if self.syntax == Syntax::Kotlin && self.is(i, "=") {
+                        return Some((i + 1, end));
+                    }
+                }
+                None
             }
         }
     }
@@ -1423,6 +1437,62 @@ mod tests {
                 Syntax::Kotlin
             ),
             (false, Some(0))
+        );
+    }
+
+    #[test]
+    fn a_kotlin_expression_body_is_a_body_and_java_has_none() {
+        // Whether the body computes, and how many names it calls.
+        let body = |text: &str, function: &str, syntax| {
+            let source = Text::new(text.to_owned(), syntax);
+            let name = source.position(text.find(function).unwrap());
+            let whole = Range {
+                start: Position { line: 0, column: 0 },
+                end: source.position(text.len()),
+            };
+            (
+                source.computes(name, whole),
+                source
+                    .calls_only_names(name, whole)
+                    .map(|(_, calls)| calls.len()),
+            )
+        };
+        // `fun size(): Int = items.size`: the body is what follows the `=`.
+        assert_eq!(
+            body("fun size(): Int = items.size", "size", Syntax::Kotlin),
+            (false, Some(0))
+        );
+        assert_eq!(
+            body("fun clear() = items.clear()", "clear", Syntax::Kotlin),
+            (false, Some(1))
+        );
+        assert_eq!(
+            body("fun total(): Int = count + 1", "total", Syntax::Kotlin),
+            (true, None)
+        );
+        // The `=` of a default value is inside the parameters.
+        assert_eq!(
+            body(
+                "fun size(n: Int = 1): Int = items.size",
+                "size",
+                Syntax::Kotlin
+            ),
+            (false, Some(0))
+        );
+        // A function's type in the return type is skipped over, on the way to
+        // the `=`: the body is what follows it, here a name.
+        assert_eq!(
+            body("fun make(): () -> Unit = handler", "make", Syntax::Kotlin),
+            (false, Some(0))
+        );
+        // No body at all computes, and Java has no expression body.
+        assert_eq!(
+            body("fun size(): Int", "size", Syntax::Kotlin),
+            (true, None)
+        );
+        assert_eq!(
+            body("int size() = items.size;", "size", Syntax::Java),
+            (true, None)
         );
     }
 
