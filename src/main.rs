@@ -291,7 +291,7 @@ fn run(options: Options) -> Result<bool, Error> {
         if projects.len() > 1 {
             eprintln!("{TOOL}: checking {}", project.describe());
         }
-        let model = project.model(&options.configuration, jvm.as_ref())?;
+        let model = project.model(&options.configuration, jvm.as_ref().map(JvmBuild::bytes))?;
         let scope = match &options.scope {
             Some(query) => match lint::resolve_node(&model, query) {
                 Some(node) => Some(node),

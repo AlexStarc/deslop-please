@@ -98,15 +98,11 @@ impl Project {
     /// Its model, read from a fresh or cached index. `configuration` is
     /// cargo's, which only a Rust project takes; `jvm` is the run's index of
     /// every JVM file, which the Kotlin and Java projects share.
-    pub fn model(
-        &self,
-        configuration: &Configuration,
-        jvm: Option<&JvmBuild>,
-    ) -> Result<Model, Error> {
+    pub fn model(&self, configuration: &Configuration, jvm: Option<&[u8]>) -> Result<Model, Error> {
         if self.language.is_jvm() {
             // The run builds one index before it checks the first module.
-            let build = jvm.expect("the JVM projects' index is built before one is checked");
-            let index = scip::read(build.bytes())
+            let bytes = jvm.expect("the JVM projects' index is built before one is checked");
+            let index = scip::read(bytes)
                 .map_err(|e| Error::new(format!("{}'s index: {e}", self.language)))?;
             let syntax = match self.language {
                 Language::Java => Syntax::Java,
