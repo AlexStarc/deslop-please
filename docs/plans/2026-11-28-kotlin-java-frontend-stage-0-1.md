@@ -45,7 +45,7 @@ Always pass `--no-fail-fast`. Without it cargo stops at the first test binary th
 - Commit messages are one plain English sentence, with no trailer: `Design the source-level front end for Kotlin and Java`. The clone's git email is already set to the GitHub noreply address.
 - Run `cargo fmt` before every commit.
 
-**The yardstick** is the directory `"$YARDSTICK"`: seven Gradle modules, 782 source files, 193 in `main`. It is read, never written. Nothing from it is committed: reports hold numbers, and where a file with error nodes is named, its path is shortened with `...` and carries neither the yardstick's name nor its code.
+**The yardstick** is a private Android code base whose directory is not written in this repository: the coordinator sets `YARDSTICK` to it before the commands of Tasks 0.2 and 1.12. Seven Gradle modules, 782 source files, 193 in `main`. It is read, never written. Nothing from it is committed: no code, no path, and no name of its modules or of their flavors. Reports hold numbers, and where a file with error nodes is named, its path is shortened with `...` and carries neither the yardstick's name nor its code.
 
 **`hal-guard`.** An OpenCode plugin blocks any tool call whose text names a HAL path, including read-only ones. Each repeat of the identical call prints one of seven chunks of the HAL rules; after the seventh the call runs. Read the chunks. This is expected and costs seven calls the first time a session touches the yardstick.
 
@@ -679,7 +679,7 @@ The spike has no repository, so nothing is committed.
 
 - [x] **Step 1: Run it**
 
-The path names HAL, so `hal-guard` stops this call until it has printed its seven chunks. Repeat the identical command until it runs.
+With the directory behind a variable, the command names no HAL path. A call that does name one is stopped by `hal-guard` until it has printed its seven chunks; repeat the identical call until it runs.
 
 ```bash
 cd /Users/a-starch/work/project/oss/deslop-spike && cargo run --release -- "$YARDSTICK" main > stage-0.txt 2>&1; cat stage-0.txt
@@ -6439,7 +6439,7 @@ Commit only if something changed. In the execution clippy had nothing to say of 
 
 - [x] **Step 1: Run the tool on the yardstick, cold**
 
-The path names HAL, so `hal-guard` stops the call until it has printed its seven chunks. Repeat the identical command.
+With the directory behind a variable, the command names no HAL path. A call that does name one is stopped by `hal-guard` until it has printed its seven chunks; repeat the identical call.
 
 ```bash
 cd /Users/a-starch/work/project/oss/deslop-please && cargo build --release 2>&1 | tail -3
