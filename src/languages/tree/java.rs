@@ -101,6 +101,9 @@ impl<'text, 'lines> Walker<'text, 'lines> {
             path,
             member,
             enclosing: self.types.clone(),
+            receiver: None,
+            call: false,
+            inside_receiver: false,
         });
     }
 

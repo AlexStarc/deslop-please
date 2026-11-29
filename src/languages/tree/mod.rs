@@ -190,7 +190,7 @@ fn read<'a>(
 
 /// Raised whenever the resolver or a grammar changes, so that a changed
 /// front end never reads an old index.
-pub const FRONT_END_VERSION: u32 = 1;
+pub const FRONT_END_VERSION: u32 = 2;
 
 /// Zero-based line and column, columns in UTF-16 code units as SCIP writes
 /// them: `[start line, start column, end line, end column]`.
@@ -272,6 +272,18 @@ pub struct Use {
     pub member: bool,
     /// The types it is written in, from the outermost: `["RunQueue"]`.
     pub enclosing: Vec<String>,
+    /// The type of what the names hang on, as the code names it: `Timers`
+    /// for `timers.arm()` or `timers.list.first()`, where `timers` is a
+    /// parameter or a local variable written `Timers` or made by `Timers()`.
+    /// Then `path` holds the members alone.
+    pub receiver: Option<Vec<(String, Range)>>,
+    /// Written as what is called, `Tasks` in `Tasks()`: a type's name then
+    /// stands for its constructor.
+    pub call: bool,
+    /// Written inside the lambda of a scope function, where a bare name may
+    /// be the receiver's member: only a type's name called is resolved then,
+    /// as the type's constructor.
+    pub inside_receiver: bool,
 }
 
 /// Every child of `node`, named and unnamed.
