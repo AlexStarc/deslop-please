@@ -1,6 +1,6 @@
 # Design: a source-level front end for Kotlin and Java
 
-Status: approved in discussion on 2026-11-27 and revised after a spec review on 2026-11-28. Not implemented yet.
+Status: approved in discussion on 2026-11-27 and revised after a spec review on 2026-11-28. Stages 0–1 are complete for Kotlin and Java. Kotlin declarations, typed receivers, and the `tangle` and `shallow-module` fixtures are implemented in stage 2 ([measurements](../measurements/2026-11-29-stage-2.md)). Access and receiver inference for `field-leak`, Java parity, and user documentation remain.
 
 ## Goal
 
