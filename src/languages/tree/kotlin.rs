@@ -1624,7 +1624,7 @@ mod tests {
     #[test]
     fn a_constructor_initializer_types_one_local_and_only_if_the_callee_is_not_a_local() {
         let facts = facts(
-            "fun check(Parts: () -> Pair<Int, Int>) {\n    val local = Parts()\n    local.count()\n    val (first, second) = Pair(1, 2)\n    first.count()\n    second.count()\n    val whole = Pair(1, 2)\n    whole.count()\n}\n",
+            "fun check(Parts: () -> Pair<Int, Int>) {\n    val local = Parts()\n    local.count()\n    val (first, second) = Pair(1, 2)\n    first.count()\n    second.count()\n    val f: () -> Unit = Callable()\n    f.invoke()\n    val whole = Pair(1, 2)\n    whole.count()\n}\n",
         );
         assert_eq!(facts.errors, 0);
         let receivers: Vec<_> = facts
@@ -1634,6 +1634,7 @@ mod tests {
             .map(|use_| use_.receiver.as_ref().map(|path| path[0].0.as_str()))
             .collect();
         assert_eq!(receivers, [Some("Pair")]);
+        assert!(!facts.uses.iter().any(|u| u.path[0].0 == "invoke"));
     }
 
     #[test]
@@ -1651,6 +1652,37 @@ mod tests {
                 ("forEach".to_owned(), "List".to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn explicit_lambda_parameters_leave_an_outer_it_visible() {
+        let facts = facts(
+            "val it = 1\nfun top(values: List<Int>) = values.map { value -> it }\nfun nested(it: Clock, values: List<Int>) = values.map { value -> it.arm() }\n",
+        );
+        assert_eq!(facts.errors, 0);
+        assert_eq!(facts.uses.iter().filter(|u| u.path[0].0 == "it").count(), 1);
+        let receiver = facts
+            .uses
+            .iter()
+            .find(|u| u.path[0].0 == "arm")
+            .and_then(|u| u.receiver.as_ref())
+            .and_then(|path| path.first());
+        assert_eq!(receiver.map(|(name, _)| name.as_str()), Some("Clock"));
+    }
+
+    #[test]
+    fn an_object_and_a_companion_do_not_inherit_outer_parameter_types() {
+        let facts = facts(
+            "class Outer(val store: Store) {\n    object Inner {\n        val store: Child = Child()\n        fun inner() = store.count()\n    }\n    companion object {\n        val store: Child = Child()\n        fun companionCount() = store.count()\n    }\n    fun outer() = store.count()\n}\n",
+        );
+        assert_eq!(facts.errors, 0);
+        let calls: Vec<_> = facts
+            .uses
+            .iter()
+            .filter(|u| u.path.last().is_some_and(|(name, _)| name == "count"))
+            .map(|u| u.receiver.as_ref().map(|r| r[0].0.as_str()))
+            .collect();
+        assert_eq!(calls, [None, None, Some("Store")]);
     }
 
     fn parts(dotted: &str) -> Vec<String> {
