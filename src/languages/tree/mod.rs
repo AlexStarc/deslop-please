@@ -202,6 +202,9 @@ pub enum Kind {
     Class,
     Enum,
     EnumMember,
+    /// A property of a class or of an `object`, also one a primary
+    /// constructor's `val` or `var` parameter declares, and a top-level one.
+    Field,
     Method,
     /// A static method, and a method of an `object` or `companion object`.
     StaticMethod,
@@ -219,6 +222,7 @@ impl Kind {
             Kind::Constructor => 9,
             Kind::Enum => 11,
             Kind::EnumMember => 12,
+            Kind::Field => 15,
             Kind::Function => 17,
             Kind::Method => 26,
             Kind::StaticMethod => 80,
@@ -354,7 +358,7 @@ mod tests {
             Source {
                 module: "netlib",
                 path: "netlib/src/main/kotlin/netlib/net/kinds/Stream.kt",
-                text: "package netlib.net.kinds\n\nimport netlib.net.socket.BACKLOG_MOST\n\nclass Stream {\n    companion object {\n        fun open(backlog: Int): Stream? = if (backlog > BACKLOG_MOST) null else Stream(backlog)\n    }\n}\n",
+                text: "package netlib.net.kinds\n\nimport netlib.net.socket.BACKLOG_MOST\n\nclass Stream {\n    val most: Int = 16\n\n    companion object {\n        fun open(backlog: Int): Stream? = if (backlog > BACKLOG_MOST) null else Stream(backlog)\n    }\n}\n",
             },
             Source {
                 module: "netlib",
@@ -444,6 +448,16 @@ mod tests {
             )),
             Some((6, 0, 6, 56))
         );
+        // A property is written with `scip.proto`'s number for a field.
+        let stream = &read.documents[0];
+        let property = stream
+            .symbols
+            .iter()
+            .find(|information| {
+                information.symbol == "deslop-jvm kotlin netlib 0 `netlib.net.kinds`/Stream#most."
+            })
+            .unwrap();
+        assert_eq!(property.kind, 15);
     }
 
     #[test]
@@ -581,5 +595,122 @@ mod tests {
                 (true, (6, 17), "JvmName#"),
             ]
         );
+    }
+
+    /// Package and declaration of every reference starting at this token.
+    fn targets<'a>(document: &crate::scip::Document<'a>, line: u32, column: u32) -> Vec<&'a str> {
+        document
+            .occurrences
+            .iter()
+            .filter(|occurrence| {
+                let start = occurrence.range.start;
+                !occurrence.definition && (start.line, start.column) == (line, column)
+            })
+            .map(|occurrence| {
+                occurrence
+                    .symbol
+                    .strip_prefix("deslop-jvm kotlin inv 0 ")
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn members_resolve_on_the_full_written_receiver_type() {
+        let indexed = index(&[
+            Source {
+                module: "inv",
+                path: "Timers.kt",
+                text: "package net.queue\nclass Timers {\n    fun arm() {}\n}\n",
+            },
+            Source {
+                module: "inv",
+                path: "Use.kt",
+                text: "package inv
+class Timers {
+    fun arm() {}
+}
+class Request {
+    fun build() {}
+    class Builder {
+        fun build() {}
+    }
+}
+fun run(clock: net.queue.Timers, builder: Request.Builder, others: List<Timers>) {
+    clock.arm()
+    builder.build()
+    others.forEach { clock ->
+        clock.arm()
+    }
+    clock.arm()
+}
+",
+            },
+        ]);
+        assert!(indexed.unparsed.is_empty(), "{:?}", indexed.unparsed);
+        let decoded = crate::scip::read(&indexed.bytes).unwrap();
+        let doc = &decoded.documents[1];
+        assert_eq!(targets(doc, 11, 10), ["`net.queue`/Timers#`arm`()."]);
+        assert_eq!(targets(doc, 12, 12), ["`inv`/Request#Builder#`build`()."]);
+        // The lambda parameter hides the outer clock. Its type may be unknown.
+        let inner = targets(doc, 14, 14);
+        assert!(
+            inner.iter().all(|&name| name == "`inv`/Timers#`arm`()."),
+            "{inner:?}"
+        );
+        assert_eq!(targets(doc, 16, 10), ["`net.queue`/Timers#`arm`()."]);
+    }
+
+    #[test]
+    fn a_superconstructor_call_distinguishes_type_and_value_arguments() {
+        let indexed = index(&[Source {
+            module: "inv",
+            path: "Derived.kt",
+            text: "package inv\nclass Task(id: Int)\nopen class Base<T>(value: T)\nclass Derived : Base<Task>(Task(1))\n",
+        }]);
+        assert!(indexed.unparsed.is_empty(), "{:?}", indexed.unparsed);
+        let decoded = crate::scip::read(&indexed.bytes).unwrap();
+        let doc = &decoded.documents[0];
+        assert_eq!(targets(doc, 3, 16), ["`inv`/Base#`<constructor>`()."]);
+        assert_eq!(targets(doc, 3, 21), ["`inv`/Task#"]);
+        assert_eq!(targets(doc, 3, 27), ["`inv`/Task#`<constructor>`()."]);
+    }
+
+    #[test]
+    fn apply_changes_this_but_also_and_let_keep_the_enclosing_receiver() {
+        let indexed = index(&[Source {
+            module: "inv",
+            path: "Queue.kt",
+            text: "package inv
+class Queue {
+    fun push() {}
+}
+class Host {
+    fun push() {}
+    fun run(queue: Queue) {
+        queue.apply {
+            this.push()
+        }
+        queue.also {
+            push()
+        }
+        queue.let {
+            this.push()
+        }
+    }
+}
+",
+        }]);
+        assert!(indexed.unparsed.is_empty(), "{:?}", indexed.unparsed);
+        let decoded = crate::scip::read(&indexed.bytes).unwrap();
+        let doc = &decoded.documents[0];
+        // Leaving the receiver unresolved is safe; pointing at Host.push is not.
+        let apply = targets(doc, 8, 17);
+        assert!(
+            apply.iter().all(|&name| name == "`inv`/Queue#`push`()."),
+            "{apply:?}"
+        );
+        assert_eq!(targets(doc, 11, 12), ["`inv`/Host#`push`()."]);
+        assert_eq!(targets(doc, 14, 17), ["`inv`/Host#`push`()."]);
     }
 }

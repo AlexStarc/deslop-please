@@ -912,7 +912,7 @@ mod tests {
                     (&["Tasks", "spawn"], Kind::Method, false),
                     (&["Timers"], Kind::Class, false),
                     (&["Timers", "arm"], Kind::Method, false),
-                    (&["Timers", "due"], Kind::Constant, false),
+                    (&["Timers", "due"], Kind::Field, false),
                     (&["make"], Kind::Function, false),
                     // Nothing real declares this: a member of a function.
                     (&["make", "arm"], Kind::Method, false),
