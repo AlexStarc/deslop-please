@@ -727,6 +727,59 @@ fn kotlin_and_java_report_what_rust_reports_for_the_same_code() {
     }
 }
 
+/// The Rust `tangle` and `shallow` fixtures, written in Kotlin: the same
+/// keys, by the language's names, and a member named through a typed receiver.
+#[test]
+fn kotlin_reports_tangles_and_shallow_modules_as_rust_does() {
+    let boot = run(&project("kt_tangle", None, "kt_tangle"), &[]);
+    assert!(
+        boot.stdout
+            .contains("error[tangle]: 2 things know each other in a circle, across 2 modules")
+    );
+    // `timers.arm(..)`: `arm` through the type written for `timers`.
+    assert!(
+        boot.stdout
+            .contains("Tasks::spawn uses Timers::{self, arm}")
+    );
+    let cycle = "module-cycle boot::kernel::tasks,boot::kernel::timers";
+    let tasks_and_timers = "tangle boot::kernel::tasks::Tasks,boot::kernel::timers::Timers";
+    let ring = "tangle boot::ring::A,boot::ring::B,boot::ring::C,boot::ring::D,\
+                boot::ring::E,boot::ring::F,boot::ring::G,boot::ring::H";
+    assert_eq!(variant_keys("kt_tangle", None), [cycle, tasks_and_timers]);
+    assert_eq!(
+        variant_keys("kt_tangle", Some("lifted")),
+        ["tangle boot::kernel::Tasks,boot::kernel::timers::Timers"]
+    );
+    assert_eq!(
+        variant_keys("kt_tangle", Some("ring")),
+        [cycle, tasks_and_timers, ring]
+    );
+    for variant in ["merged", "untied"] {
+        assert_eq!(variant_keys("kt_tangle", Some(variant)), NONE, "{variant}");
+    }
+
+    let store = run(&project("kt_shallow", None, "kt_shallow"), &[]);
+    assert!(store.stdout.contains(
+        "error[shallow-module]: `inventory::store` is shallow: it shows 9 of its 14 functions"
+    ));
+    // `Store(most = 8)` shows the constructor, as `Store::new` does in Rust;
+    // `limit()`, a body that only reads a field, is no working function. Rust
+    // counts 15: its `Table` has a `new`, and Kotlin's `Table` no written
+    // constructor.
+    assert!(store.stdout.contains(
+        "= note: `Store` shows 9 functions: Store::<constructor>, Store::contains, Store::get, \
+         Store::insert, Store::isFull, Store::largest, Store::remove, +2 more"
+    ));
+    for variant in [None, Some("padded"), Some("free_functions")] {
+        assert_eq!(
+            variant_keys("kt_shallow", variant),
+            ["shallow-module inventory::store"],
+            "{variant:?}"
+        );
+    }
+    assert_eq!(variant_keys("kt_shallow", Some("deep")), NONE);
+}
+
 #[test]
 fn a_long_kotlin_or_java_file_and_a_wide_directory_are_reported() {
     for (family, file, directory, extension) in [
