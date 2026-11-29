@@ -179,7 +179,7 @@ fn cache_dir(root: &Path, language: Language) -> PathBuf {
 }
 
 /// `$XDG_CACHE_HOME`, else `~/.cache`, else the system's temporary directory.
-fn cache_root() -> PathBuf {
+pub(super) fn cache_root() -> PathBuf {
     let from = |variable: &str| {
         std::env::var_os(variable)
             .filter(|value| !value.is_empty())

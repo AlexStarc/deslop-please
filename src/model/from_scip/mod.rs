@@ -1,9 +1,11 @@
-//! A Python, TypeScript or JavaScript project's SCIP index, and its files'
+//! A Python, TypeScript, JavaScript, Kotlin or Java project's SCIP index, and its files'
 //! text, turned into the plain model the lints read. The project is the
 //! model's one package; its modules are its packages and files, as the
 //! language names them: `app.store.table` for `app/store/table.py`,
-//! `store::table` for `src/store/table.ts`. A leading `src` is no level, and
-//! `__init__.py` and `index.ts` are their directory's module, as `mod.rs` is.
+//! `store::table` for `src/store/table.ts`, and the package's parts for
+//! Kotlin and Java, `org.example.index`. In Python, TypeScript and JavaScript
+//! a leading `src` is no level, and `__init__.py` and `index.ts` are their
+//! directory's module, as `mod.rs` is.
 //!
 //! The items are the classes, interfaces, enums and type aliases (types);
 //! functions, methods and constructors; class attributes and properties
@@ -30,6 +32,19 @@ pub enum Syntax {
     Python,
     /// TypeScript and JavaScript.
     Script,
+    Kotlin,
+    Java,
+}
+
+impl Syntax {
+    /// The syntax of a document written in `language`, when the tool reads that language.
+    pub fn of(language: &str) -> Option<Syntax> {
+        match language {
+            "kotlin" => Some(Syntax::Kotlin),
+            "java" => Some(Syntax::Java),
+            _ => None,
+        }
+    }
 }
 
 /// `scip.proto`'s kinds that scip-typescript writes and that the
@@ -67,6 +82,8 @@ pub fn build(
         .map(|document| builder.add_module(document))
         .collect();
     for (document, module) in documents.into_iter().zip(modules) {
+        // A document the index names a language of reads its own syntax.
+        let syntax = document.language.and_then(Syntax::of).unwrap_or(syntax);
         let text = Text::new(read(&document.path)?, syntax);
         builder.add_document(document, module, text, prefix);
     }
@@ -563,7 +580,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Marks the methods that take an instance: in Python those with a
-    /// `self` parameter, in TypeScript those of a class not written `static`.
+    /// `self` parameter, in TypeScript those of a class not written `static`,
+    /// in Kotlin and Java any but a constructor or a static method.
     fn mark_methods(&mut self) {
         for id in 0..self.items.len() {
             let item = &self.items[id];
@@ -588,6 +606,10 @@ impl<'a> Builder<'a> {
                             _ => false,
                         }
                     }
+                    Syntax::Kotlin | Syntax::Java => !matches!(
+                        self.kinds.get(self.symbol_of[id]),
+                        Some(&(CONSTRUCTOR | STATIC_METHOD))
+                    ),
                 };
             self.items[id].takes_self = takes_self;
         }
@@ -711,6 +733,19 @@ impl<'a> Builder<'a> {
                 Some(Named::Item(item)) => {
                     let named = &self.items[item.index()];
                     match named.kind {
+                        // Reached into, `keys.size`: the body does more than
+                        // name the field. Rust and TypeScript name what they
+                        // reach for, and the loop below sees it; the members
+                        // of a platform's types, `size` here, are in no index.
+                        ItemKind::Field
+                            if named.parent == own
+                                && unit
+                                    .text
+                                    .member_after(occurrence.range.start, false)
+                                    .is_some() =>
+                        {
+                            return None;
+                        }
                         ItemKind::Field if named.parent == own => {
                             fields.push(item);
                             if unit.text.access(occurrence.range.start) == Access::Write {
@@ -914,21 +949,34 @@ fn reaches(wrappers: &HashMap<ItemId, Wrapper>, from: ItemId, to: ItemId) -> boo
 
 /// The module a symbol is in, or is, below its package: the dotted name of
 /// Python's first descriptor, `app.store.table`; the directories and file of
-/// TypeScript's, `src/store/`table.ts``.
+/// TypeScript's, `src/store/`table.ts``; for Kotlin and Java the package's
+/// parts, as it names them.
 fn module_path(syntax: Syntax, symbol: &Symbol) -> Option<Vec<String>> {
     let namespaces = symbol.namespaces();
     let path: Vec<String> = match syntax {
         Syntax::Python => namespaces.first()?.split('.').map(str::to_owned).collect(),
         Syntax::Script => namespaces.iter().map(|&name| name.to_owned()).collect(),
+        Syntax::Kotlin | Syntax::Java => {
+            // A package is a module as it is named: no part is a folder or a file's stem.
+            return Some(match namespaces.first().copied() {
+                // No `package` line, or an empty one: the module's root.
+                None | Some("") => Vec::new(),
+                Some(package) => package.split('.').map(str::to_owned).collect(),
+            });
+        }
     };
     Some(normal_path(syntax, path))
 }
 
 /// The module of the file at `path`, for a document whose index does not say.
 fn file_module_path(syntax: Syntax, path: &str) -> Vec<String> {
+    if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
+        return Vec::new();
+    }
     let path = match syntax {
         Syntax::Python => path.trim_end_matches(".py"),
         Syntax::Script => path,
+        Syntax::Kotlin | Syntax::Java => unreachable!("checked above"),
     };
     normal_path(syntax, path.split('/').map(str::to_owned).collect())
 }
@@ -956,8 +1004,16 @@ fn normal_path(syntax: Syntax, mut path: Vec<String>) -> Vec<String> {
 
 /// Python's `test_x.py`, `x_test.py`, `conftest.py` and what `tests/` holds;
 /// TypeScript's `x.test.ts`, `x.spec.ts`, `x.stories.tsx`, and what
-/// `__tests__/`, `tests/` and the like hold.
+/// `__tests__/`, `tests/` and the like hold; Kotlin's and Java's: what the
+/// test source sets hold.
 fn is_test_file(syntax: Syntax, path: &str) -> bool {
+    if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
+        // A Gradle module's tests are in a source set of their own.
+        let parts: Vec<&str> = path.split('/').collect();
+        return parts
+            .windows(2)
+            .any(|pair| pair[0] == "src" && is_test_source_set(pair[1]));
+    }
     let mut parts: Vec<&str> = path.split('/').collect();
     let file = parts.pop().unwrap_or_default();
     let directories = [
@@ -980,11 +1036,26 @@ fn is_test_file(syntax: Syntax, path: &str) -> bool {
         Syntax::Script => [".test.", ".spec.", ".stories.", ".e2e."]
             .iter()
             .any(|mark| file.contains(mark)),
+        Syntax::Kotlin | Syntax::Java => unreachable!("the two languages returned above"),
     }
+}
+
+/// Whether a Gradle source set holds tests: `test`, `androidTest`, `testFixtures`,
+/// a variant's `testDemo` or `androidTestDemo`, and the names that end in `Test`
+/// or `Tests`, as Kotlin multiplatform and Gradle give them: `commonTest`,
+/// `jvmTest`, `androidUnitTest`.
+pub fn is_test_source_set(set: &str) -> bool {
+    set.starts_with("test")
+        || set.starts_with("androidTest")
+        || set.ends_with("Test")
+        || set.ends_with("Tests")
 }
 
 /// Modules of tests by their names, as files of tests are by theirs.
 fn is_test_module(syntax: Syntax, name: &str) -> bool {
+    if matches!(syntax, Syntax::Kotlin | Syntax::Java) {
+        return false;
+    }
     let both = name == "tests" || name == "test" || name == "__tests__" || name == "__mocks__";
     both || match syntax {
         Syntax::Python => {
@@ -996,6 +1067,7 @@ fn is_test_module(syntax: Syntax, name: &str) -> bool {
         Syntax::Script => [".test", ".spec", ".stories", ".e2e"]
             .iter()
             .any(|end| name.ends_with(end)),
+        Syntax::Kotlin | Syntax::Java => unreachable!("the two languages returned above"),
     }
 }
 
@@ -1015,6 +1087,10 @@ mod tests {
         assert_eq!(path(Syntax::Script, "src/store/table.ts"), "store::table");
         assert_eq!(path(Syntax::Script, "src/store/index.tsx"), "store");
         assert_eq!(path(Syntax::Script, "lib/queue.test.js"), "lib::queue.test");
+        // A Kotlin or Java file's path names no module: its package does.
+        for syntax in [Syntax::Kotlin, Syntax::Java] {
+            assert!(file_module_path(syntax, "src/main/java/a/T.kt").is_empty());
+        }
         let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
         let python = symbol("scip-python python api 0 `app.models`/Row#name.");
         assert_eq!(
@@ -1063,5 +1139,116 @@ mod tests {
         assert!(is_test_module(Syntax::Script, "table.spec"));
         assert!(is_test_module(Syntax::Python, "test_models"));
         assert!(!is_test_module(Syntax::Python, "testing_tools"));
+    }
+
+    #[test]
+    fn the_two_languages_name_modules_by_their_packages_and_tests_by_their_source_sets() {
+        let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
+        let kotlin = symbol("deslop-jvm kotlin runqueue 0 `runqueue.queue.ring`/RunQueue#items.");
+        assert_eq!(
+            module_path(Syntax::Kotlin, &kotlin).unwrap(),
+            ["runqueue", "queue", "ring"]
+        );
+        let loose = symbol("deslop-jvm java app 0 File#");
+        assert_eq!(
+            module_path(Syntax::Java, &loose).unwrap(),
+            Vec::<String>::new()
+        );
+        // A package named by nothing is the root too.
+        let unnamed = symbol("deslop-jvm kotlin app 0 ``/File#");
+        assert_eq!(
+            module_path(Syntax::Kotlin, &unnamed).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(Syntax::of("kotlin"), Some(Syntax::Kotlin));
+        assert_eq!(Syntax::of("java"), Some(Syntax::Java));
+        assert_eq!(Syntax::of("python"), None);
+        for syntax in [Syntax::Kotlin, Syntax::Java] {
+            assert!(is_test_file(syntax, "src/test/java/a/T.kt"));
+            assert!(is_test_file(syntax, "src/androidTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/testFixtures/java/a/T.kt"));
+            // A variant's tests, and the names Kotlin multiplatform and Gradle give them.
+            assert!(is_test_file(syntax, "src/testDemo/java/a/T.kt"));
+            assert!(is_test_file(syntax, "src/androidTestDemo/java/a/T.kt"));
+            assert!(is_test_file(syntax, "src/commonTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/jvmTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/androidUnitTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/integrationTest/kotlin/a/T.kt"));
+            assert!(is_test_file(syntax, "src/unitTests/kotlin/a/T.kt"));
+            // A source set that only ends like one, in another case, is no test's.
+            assert!(!is_test_file(syntax, "src/latest/kotlin/a/T.kt"));
+            assert!(!is_test_file(syntax, "src/demo/kotlin/a/T.kt"));
+            assert!(!is_test_file(syntax, "src/main/java/com/x/testing/T.kt"));
+            assert!(!is_test_module(syntax, "test"));
+        }
+    }
+
+    #[test]
+    fn a_kotlin_or_java_package_is_a_module_as_it_is_named() {
+        let symbol = |text: &'static str| Symbol::parse(text).unwrap().unwrap();
+        let module = |syntax, text| module_path(syntax, &symbol(text)).unwrap();
+        assert_eq!(
+            module(
+                Syntax::Kotlin,
+                "deslop-jvm kotlin org.example.index 0 `org.example.index`/Table#put."
+            ),
+            ["org", "example", "index"]
+        );
+        assert_eq!(
+            module(Syntax::Java, "deslop-jvm java app 0 `index`/Table#put."),
+            ["index"]
+        );
+        assert_eq!(
+            module(
+                Syntax::Kotlin,
+                "deslop-jvm kotlin app 0 `src.tools`/Tool#run."
+            ),
+            ["src", "tools"]
+        );
+        // Python's is still normalized there: its `index` is a file's stem.
+        assert_eq!(
+            module(
+                Syntax::Python,
+                "scip-python python api 0 `app.index`/Row#name."
+            ),
+            ["app"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_or_java_method_takes_an_instance_but_a_constructor_or_a_static_method_does_not() {
+        let mut builder = Builder::new(Syntax::Kotlin, "app");
+        let root = builder.tree.root();
+        let item = |name: &str, kind, parent| Item {
+            name: name.to_owned(),
+            owner: root,
+            module: None,
+            file: None,
+            kind,
+            parent,
+            trait_impl: false,
+            takes_self: false,
+            holds_nothing: false,
+        };
+        let parent = Some(ItemId::new(0));
+        builder.items.push(item("Queue", ItemKind::Type, None));
+        builder.symbol_of.push("Queue");
+        // A method's symbol is its name here.
+        for (name, kind) in [
+            ("Queue::size", Some(METHOD)),
+            ("Queue::init", Some(CONSTRUCTOR)),
+            ("Queue::of", Some(STATIC_METHOD)),
+            ("Queue::clear", None),
+        ] {
+            builder.items.push(item(name, ItemKind::Function, parent));
+            builder.symbol_of.push(name);
+            if let Some(kind) = kind {
+                builder.kinds.insert(name, kind);
+            }
+        }
+        builder.mark_methods();
+        for (method, takes_self) in builder.items[1..].iter().zip([true, false, false, true]) {
+            assert_eq!(method.takes_self, takes_self, "{}", method.name);
+        }
     }
 }

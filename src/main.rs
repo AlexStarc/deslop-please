@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 use allow::AllowList;
 use configuration::Configuration;
-use languages::Language;
+use languages::{JvmBuild, Language};
 
 pub const TOOL: &str = env!("CARGO_BIN_NAME");
 
@@ -52,26 +52,36 @@ struct Options {
     format: OutputFormat,
     /// `None` for every language found.
     language: Option<Language>,
+    /// The source sets to check with `main`, when only some are wanted.
+    source_sets: Vec<String>,
     configuration: Configuration,
 }
 
 fn usage() -> String {
     format!(
         "\
-usage: {TOOL} [crate_or_mod] [--language <language>] [--allow <path>]
-       [--update-allow <path>] [--target <triple>] [-F, --features <features>]
-       [--all-features] [--no-default-features] [--json | --sarif]
+usage: {TOOL} [crate_or_mod] [--language <language>] [--source-set <name>]
+       [--allow <path>] [--update-allow <path>] [--target <triple>]
+       [-F, --features <features>] [--all-features] [--no-default-features]
+       [--json | --sarif]
 
 Runs architectural lints (module-cycle, tangle, field-leak, shallow-module,
 wide-directory, long-file) on the projects found here: the Cargo workspace
-around this directory, and the Rust, Python, TypeScript and JavaScript
-projects below it, each package of a monorepo on its own.
+around this directory, and the Rust, Python, TypeScript, JavaScript, Kotlin
+and Java projects below it, each package or Gradle module on its own.
 
 options:
   <crate_or_mod>               check only one crate, package or module
                                (e.g. my-crate, my_crate::store, api::app.models)
-  --language <language>        rust, python, typescript, javascript, or auto
-                               (the default): which projects to check
+  --language <language>        rust, python, typescript, javascript, kotlin,
+                               java, or auto (the default): which projects to
+                               check. Kotlin and Java are one family: either
+                               keeps the Gradle modules and, where there is
+                               none, takes the current directory
+  --source-set <name>          check only the source sets named, each with
+                               src/main; may be given more than once. By default
+                               every source set of a Gradle module is checked,
+                               each with src/main on its own
   --allow <path>               suppress listed existing debt; new errors still fail
   --update-allow <path>        write current diagnostics to <path>
   --json                       write diagnostics as JSON to stdout
@@ -96,6 +106,7 @@ These flags apply to the Rust project only.
 
 Rust is indexed by rust-analyzer, Python by scip-python, TypeScript and
 JavaScript by scip-typescript; each must be installed for its projects.
+Kotlin and Java are read by this tool itself, with no build.
 
 A flag's value is the next word, or follows `=`: `--target=<triple>`.
 "
@@ -103,8 +114,9 @@ A flag's value is the next word, or follows `=`: `--target=<triple>`.
 }
 
 /// The flags, and whether each takes a value. `-F` is `--features`.
-const FLAGS: [(&str, bool); 9] = [
+const FLAGS: [(&str, bool); 10] = [
     ("--language", true),
+    ("--source-set", true),
     ("--allow", true),
     ("--update-allow", true),
     ("--target", true),
@@ -117,8 +129,8 @@ const FLAGS: [(&str, bool); 9] = [
 
 /// Reads the command line as cargo reads its own: a flag's value is the next
 /// word, or follows `=` in the flag's own (`--target=<triple>`, `-F=a,b`) or
-/// `-F` (`-Fa,b`); only `--target` and `--features` may be given more than
-/// once.
+/// `-F` (`-Fa,b`); only `--target`, `--features` and `--source-set` may be
+/// given more than once.
 fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options {
         scope: None,
@@ -126,6 +138,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         update_allow: None,
         format: OutputFormat::Text,
         language: None,
+        source_sets: Vec::new(),
         configuration: Configuration::default(),
     };
     let mut given = Vec::new();
@@ -141,7 +154,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         let Some(&(flag, takes_value)) = FLAGS.iter().find(|(name, _)| *name == flag) else {
             return Err(format!("unexpected argument '{word}'"));
         };
-        if given.contains(&flag) && !matches!(flag, "--target" | "--features") {
+        if given.contains(&flag) && !matches!(flag, "--target" | "--features" | "--source-set") {
             return Err(format!("'{flag}' cannot be given more than once"));
         }
         given.push(flag);
@@ -156,6 +169,12 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         let configuration = &mut options.configuration;
         match flag {
             "--language" => options.language = Language::parse(value)?,
+            "--source-set" => {
+                if value.is_empty() {
+                    return Err("'--source-set' needs a name".to_owned());
+                }
+                options.source_sets.push(value.to_owned());
+            }
             "--allow" => {
                 if value.is_empty() {
                     return Err("'--allow' needs a path".to_owned());
@@ -266,14 +285,15 @@ fn main() -> ExitCode {
 fn run(options: Options) -> Result<bool, Error> {
     let start = std::env::current_dir()
         .map_err(|e| Error::new(format!("cannot read current directory: {e}")))?;
-    let projects = languages::detect(&start, options.language)?;
+    let projects = languages::detect(&start, options.language, &options.source_sets)?;
+    let jvm = JvmBuild::new(&start, &options.source_sets, &projects)?;
     let mut all = Vec::new();
     let mut scoped = false;
     for project in &projects {
         if projects.len() > 1 {
             eprintln!("{TOOL}: checking {}", project.describe());
         }
-        let model = project.model(&options.configuration)?;
+        let model = project.model(&options.configuration, jvm.as_ref().map(JvmBuild::bytes))?;
         let scope = match &options.scope {
             Some(query) => match lint::resolve_node(&model, query) {
                 Some(node) => Some(node),
@@ -288,11 +308,17 @@ fn run(options: Options) -> Result<bool, Error> {
         return Err(Error::new(format!("{query}: no such crate or module")));
     }
     all.sort_by(|a, b| a.lint.cmp(&b.lint).then_with(|| a.key.cmp(&b.key)));
+    // A Gradle module is a project per source set, and `main` is in each: a
+    // finding of `main` is reported once.
+    all.dedup_by(|a, b| a.lint == b.lint && a.key == b.key);
 
     if let Some(path) = options.update_allow {
         let allow = AllowList::from_diagnostics(&all);
         allow.write(&path)?;
         eprintln!("{TOOL}: wrote {} entries to {}", all.len(), path.display());
+        if let Some(jvm) = &jvm {
+            jvm.warn();
+        }
         return Ok(true);
     }
 
@@ -316,6 +342,9 @@ fn run(options: Options) -> Result<bool, Error> {
             format::render_json(&reported, fixed_allowed, allow_shown.as_deref())
         ),
         OutputFormat::Sarif => print!("{}", format::render_sarif(&reported)),
+    }
+    if let Some(jvm) = &jvm {
+        jvm.warn();
     }
     Ok(reported.is_empty())
 }
@@ -468,5 +497,16 @@ mod tests {
         ] {
             assert!(parsed(words).is_err(), "{words:?}");
         }
+    }
+
+    #[test]
+    fn a_source_set_may_be_named_more_than_once_and_needs_a_name() {
+        let source_sets = parsed(&["--source-set", "flavorOne", "--source-set=testFlavorOne"])
+            .unwrap()
+            .source_sets;
+        assert_eq!(source_sets, ["flavorOne", "testFlavorOne"]);
+        assert!(parsed(&["--source-set", "--json"]).is_err());
+        // A name given as nothing is no name.
+        assert!(parsed(&["--source-set="]).is_err());
     }
 }
